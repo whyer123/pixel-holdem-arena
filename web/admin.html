@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PIXEL HOLD'EM · 管理</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/fonts/fonts.css">
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .wrap { max-width: 900px; margin: 24px auto; padding: 0 16px; display: flex; flex-direction: column; gap: 20px; }
+  .panel label { display: block; margin: 10px 0 4px; color: var(--muted); }
+  .panel input, .panel select { width: 100%; font: inherit; font-size: 16px; padding: 8px 10px; background: var(--bg2); color: var(--ink); border: 0; box-shadow: inset 0 -4px 0 rgba(0,0,0,.4); }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+  .grid3 { display: grid; grid-template-columns: 2fr 1fr 2fr; gap: 0 12px; }
+  button { font: inherit; font-size: 16px; padding: 8px 14px; border: 0; cursor: pointer; color: #000; background: var(--gold); box-shadow: inset 0 -4px 0 rgba(0,0,0,.3); }
+  button.blue { background: #8fd3ff; }
+  .row { display: flex; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
+  .msg { min-height: 22px; margin-top: 10px; } .msg.ok { color: #6ee07a; } .msg.err { color: #ff6b62; }
+  table { width: 100%; border-collapse: collapse; font-size: 15px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 2px dashed #2c2350; }
+  th { color: var(--muted); font-weight: normal; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .pos { color: #6ee07a; } .neg { color: #ff6b62; }
+  .hidden { display: none; }
+  .tag { font-size: 13px; padding: 1px 6px; background: var(--red); color: #fff; margin-left: 6px; }
+  a { color: var(--gold); }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="logo">PIXEL<span>HOLD'EM</span></div>
+  <span class="watch-badge" style="font-size:16px;background:var(--red);color:#fff;padding:2px 10px;margin-left:16px">管理</span>
+  <div class="stats"><div class="stat"><a href="/watch">觀戰頁 →</a></div></div>
+</header>
+<main class="wrap">
+  <div class="panel" id="loginPanel">
+    <h2>管理員登入</h2>
+    <div class="grid">
+      <div><label for="u">帳號</label><input id="u" autocomplete="username"></div>
+      <div><label for="p">密碼</label><input id="p" type="password" autocomplete="current-password"></div>
+    </div>
+    <div class="row"><button id="login">登入</button></div>
+    <div class="msg" id="msg"></div>
+  </div>
+
+  <div id="main" class="hidden">
+    <div class="panel">
+      <h2>比賽</h2>
+      <div id="matchInfo"></div>
+      <div class="row"><button class="blue" id="refresh">重新整理</button></div>
+    </div>
+
+    <div class="panel" style="margin-top:20px">
+      <h2>發籌碼</h2>
+      <div class="grid3">
+        <div><label for="target">帳號</label><select id="target"></select></div>
+        <div><label for="bb">BB（負數 = 扣）</label><input id="bb" type="number" step="1" value="1000"></div>
+        <div><label for="note">備註</label><input id="note" maxlength="200"></div>
+      </div>
+      <div class="row"><button id="grant">送出</button></div>
+      <div class="msg" id="msg2"></div>
+    </div>
+
+    <div class="panel" style="margin-top:20px">
+      <h2>帳號與餘額</h2>
+      <table><thead><tr><th>帳號</th><th>顯示名稱</th><th class="num">餘額（BB）</th></tr></thead><tbody id="users"></tbody></table>
+    </div>
+
+    <div class="panel" style="margin-top:20px">
+      <h2>牌譜</h2>
+      <p>public = 給玩家的版本（蓋掉的牌已剔除）；full = 完整版（雙方底牌、每手剩餘時間），只有管理員能下載。</p>
+      <table><thead><tr><th>檔案</th><th class="num">大小</th><th></th></tr></thead><tbody id="files"></tbody></table>
+      <div class="msg" id="msg3"></div>
+    </div>
+
+    <div class="panel" style="margin-top:20px">
+      <h2>發籌碼紀錄（最近 50 筆）</h2>
+      <table><thead><tr><th>時間</th><th>由</th><th>給</th><th class="num">BB</th><th class="num">之後餘額</th><th>備註</th></tr></thead><tbody id="ledger"></tbody></table>
+    </div>
+  </div>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  let creds = null, BB = 100;
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const fmt = (chips) => (Math.round(chips / BB * 10) / 10).toLocaleString();
+  const when = (ts) => new Date(ts * 1000).toLocaleString("zh-TW", { hour12: false });
+  function show(id, text, ok) { const m = $(id); m.textContent = text; m.className = "msg " + (ok ? "ok" : "err"); }
+  async function call(path, extra = {}) {
+    try {
+      const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...creds, ...extra }) });
+      return await r.json();
+    } catch (e) { return { ok: false, error: "連不到伺服器" }; }
+  }
+
+  function render(s) {
+    BB = s.bb;
+    const m = s.match, sb = m.scoreboard;
+    const seat = (k) => `${esc(m.seats[k] || "（token）")}：餘額 ${fmt(sb[k].bankroll)}BB，本場 <span class="${sb[k].net > 0 ? "pos" : sb[k].net < 0 ? "neg" : ""}">${sb[k].net > 0 ? "+" : ""}${fmt(sb[k].net)}BB</span>${sb[k].connected ? "" : "（未連線）"}`;
+    const st = m.finished ? `已結束：${esc(m.end_reason)}` : m.waiting_reason ? esc(m.waiting_reason) : m.started ? `進行中，第 ${m.hand_no} 手` : "等待雙方連線";
+    $("matchInfo").innerHTML = `<p>${esc(m.match_id)}　${st}</p><p>座位 A ${seat("A")}</p><p>座位 B ${seat("B")}</p>` +
+      `<p style="color:var(--muted)">每手 ${m.config.start_stack / BB}BB 上桌，每次行動 ${m.config.action_time} 秒，最多 ${m.config.hands || "不限"} 手</p>`;
+    const sel = $("target"), keep = sel.value;
+    sel.innerHTML = s.users.map((u) => `<option value="${esc(u.username)}">${esc(u.username)}</option>`).join("");
+    if (keep) sel.value = keep;
+    $("users").innerHTML = s.users.map((u) => `<tr><td>${esc(u.username)}${u.admin ? '<span class="tag">管理員</span>' : ""}</td><td>${esc(u.display_name)}</td><td class="num">${fmt(u.balance)}</td></tr>`).join("");
+    $("files").innerHTML = s.files.map((f) => `<tr><td>${esc(f.file)}</td><td class="num">${(f.bytes / 1024).toFixed(1)} KB</td><td><button class="dl" data-f="${esc(f.file)}">下載</button></td></tr>`).join("") || '<tr><td colspan="3">還沒有牌譜</td></tr>';
+    $("ledger").innerHTML = s.ledger.map((e) => `<tr><td>${when(e.ts)}</td><td>${esc(e.by)}</td><td>${esc(e.username)}</td><td class="num ${e.delta > 0 ? "pos" : "neg"}">${e.delta > 0 ? "+" : ""}${fmt(e.delta)}</td><td class="num">${fmt(e.balance)}</td><td>${esc(e.note)}</td></tr>`).join("");
+  }
+
+  async function refresh() {
+    const s = await call("/api/admin/state");
+    if (!s.ok) { creds = null; $("main").classList.add("hidden"); $("loginPanel").classList.remove("hidden"); return show("msg", s.error, false); }
+    render(s);
+  }
+
+  $("login").onclick = async () => {
+    creds = { username: $("u").value, password: $("p").value };
+    const s = await call("/api/admin/state");
+    if (!s.ok) { creds = null; return show("msg", s.error, false); }
+    $("loginPanel").classList.add("hidden"); $("main").classList.remove("hidden");
+    render(s);
+  };
+  $("refresh").onclick = refresh;
+  $("grant").onclick = async () => {
+    const r = await call("/api/admin/grant", { target: $("target").value, bb: $("bb").value, note: $("note").value });
+    show("msg2", r.ok ? `${r.target} ${r.delta_bb > 0 ? "+" : ""}${r.delta_bb}BB，餘額 ${r.balance_bb}BB` : r.error, r.ok);
+    if (r.ok) refresh();
+  };
+  $("files").onclick = async (e) => {
+    const b = e.target.closest(".dl"); if (!b) return;
+    const r = await fetch("/api/logs/download", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...creds, file: b.dataset.f }) });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); return show("msg3", j.error || "下載失敗", false); }
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement("a"); a.href = url; a.download = b.dataset.f; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+  setInterval(() => { if (creds) refresh(); }, 10000);
+})();
+</script>
+</body>
+</html>

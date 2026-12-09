@@ -8,6 +8,9 @@ Organizer commands:
     python -m server.accounts passwd <username> [password]
     python -m server.accounts delete <username>
     python -m server.accounts name <username> <顯示名稱>      # 改顯示名稱
+    python -m server.accounts admin <username> on|off         # 設定 / 取消管理員
+    python -m server.accounts grant <username> <BB> [備註]     # 發籌碼（負數 = 扣）
+    python -m server.accounts ledger                          # 發籌碼紀錄
     python -m server.accounts list
 Database path: $MATCH_ACCOUNTS_DB or data/accounts.db
 """
@@ -52,6 +55,13 @@ class AccountStore:
             cols = {r[1] for r in db.execute("PRAGMA table_info(users)")}
             if "display" not in cols:
                 db.execute("ALTER TABLE users ADD COLUMN display TEXT COLLATE NOCASE")
+            if "admin" not in cols:
+                db.execute("ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0")
+            if "balance" not in cols:
+                db.execute("ALTER TABLE users ADD COLUMN balance INTEGER NOT NULL DEFAULT 0")   # chips
+            db.execute("""CREATE TABLE IF NOT EXISTS ledger (
+                ts REAL NOT NULL, by_user TEXT, username TEXT NOT NULL, delta INTEGER NOT NULL,
+                balance INTEGER NOT NULL, note TEXT)""")
         try:
             os.chmod(self.path, 0o600)
         except OSError:
@@ -149,6 +159,50 @@ class AccountStore:
         name, salt, stored = row
         return name if hmac.compare_digest(_hash(password, salt), stored) else None
 
+    # ---------- admin & chips ----------
+    def is_admin(self, username: str) -> bool:
+        with self._db() as db:
+            row = db.execute("SELECT admin FROM users WHERE username=?", (username.strip(),)).fetchone()
+        return bool(row and row[0])
+
+    def set_admin(self, username: str, on: bool) -> None:
+        with self._db() as db:
+            cur = db.execute("UPDATE users SET admin=? WHERE username=?", (1 if on else 0, username.strip()))
+        if cur.rowcount == 0:
+            raise AccountError("沒有這個帳號")
+
+    def balance(self, username: str) -> int:
+        with self._db() as db:
+            row = db.execute("SELECT balance FROM users WHERE username=?", (username.strip(),)).fetchone()
+        if row is None:
+            raise AccountError("沒有這個帳號")
+        return int(row[0])
+
+    def add_chips(self, username: str, delta: int, by_user: str | None = None, note: str = "") -> int:
+        """Change a balance by `delta` chips; grants are written to the ledger. Returns the new balance."""
+        delta = int(delta)
+        with self._db() as db:
+            cur = db.execute("UPDATE users SET balance = balance + ? WHERE username=?", (delta, username.strip()))
+            if cur.rowcount == 0:
+                raise AccountError("沒有這個帳號")
+            bal = db.execute("SELECT balance FROM users WHERE username=?", (username.strip(),)).fetchone()[0]
+            if by_user is not None:
+                db.execute("INSERT INTO ledger VALUES (?, ?, ?, ?, ?, ?)",
+                           (time.time(), by_user, username.strip(), delta, bal, str(note)[:200]))
+        return int(bal)
+
+    def ledger(self, limit: int = 200) -> list[dict]:
+        with self._db() as db:
+            rows = db.execute("SELECT ts, by_user, username, delta, balance, note FROM ledger ORDER BY ts DESC LIMIT ?",
+                              (limit,)).fetchall()
+        return [dict(zip(("ts", "by", "username", "delta", "balance", "note"), r)) for r in rows]
+
+    def users(self) -> list[dict]:
+        with self._db() as db:
+            rows = db.execute("SELECT username, display, admin, balance, created FROM users ORDER BY created").fetchall()
+        return [{"username": u, "display_name": d or u, "admin": bool(a), "balance": int(b), "created": c}
+                for u, d, a, b, c in rows]
+
     def exists(self, username: str) -> bool:
         with self._db() as db:
             return db.execute("SELECT 1 FROM users WHERE username=?", (username.strip(),)).fetchone() is not None
@@ -176,17 +230,22 @@ class LoginLimiter:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 1 or argv[0] not in ("add", "passwd", "delete", "list", "name"):
+    if len(argv) < 1 or argv[0] not in ("add", "passwd", "delete", "list", "name", "admin", "grant", "ledger"):
         print(__doc__)
         return 1
     store = AccountStore()
     cmd = argv[0]
     try:
         if cmd == "list":
-            for name, created in store.list():
-                shown = store.display_name(name)
-                extra = f"\t（顯示為 {shown}）" if shown != name else ""
-                print(f"{name}\t{time.strftime('%Y-%m-%d %H:%M', time.localtime(created))}{extra}")
+            for u in store.users():
+                extra = f"\t（顯示為 {u['display_name']}）" if u["display_name"] != u["username"] else ""
+                adm = "\t管理員" if u["admin"] else ""
+                print(f"{u['username']}\t{u['balance'] / 100:g}BB{adm}{extra}")
+            return 0
+        if cmd == "ledger":
+            for e in store.ledger():
+                print(f"{time.strftime('%m-%d %H:%M', time.localtime(e['ts']))}\t{e['by']} → {e['username']}\t"
+                      f"{e['delta'] / 100:+g}BB\t餘額 {e['balance'] / 100:g}BB\t{e['note'] or ''}")
             return 0
         if len(argv) < 2:
             print("需要帳號名稱")
@@ -195,6 +254,18 @@ def main(argv: list[str]) -> int:
         if cmd == "delete":
             store.delete(name)
             print(f"已刪除 {name}")
+            return 0
+        if cmd == "admin":
+            on = len(argv) < 3 or argv[2] not in ("off", "0", "no")
+            store.set_admin(name, on)
+            print(f"{name} {'是' if on else '不是'}管理員")
+            return 0
+        if cmd == "grant":
+            if len(argv) < 3:
+                print("需要 BB 數量")
+                return 1
+            bal = store.add_chips(name, round(float(argv[2]) * 100), by_user="(指令)", note=" ".join(argv[3:]))
+            print(f"{name} 餘額 {bal / 100:g}BB")
             return 0
         if cmd == "name":
             if len(argv) < 3:

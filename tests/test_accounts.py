@@ -72,6 +72,8 @@ def server(tmp_path):
                 time.sleep(0.1)
         return f"127.0.0.1:{port}"
 
+    start.db = tmp_path / "acc.db"
+    start.logs = tmp_path
     yield start
     for p in procs:
         p.terminate()
@@ -88,6 +90,12 @@ def post(host, path, body):
         return e.code, json.loads(e.read())
 
 
+def fund(server, *users, bb=1000):
+    st = AccountStore(server.db)
+    for u in users:
+        st.add_chips(u, bb * 100, by_user="test")
+
+
 def test_register_login_and_play(server):
     host = server(MATCH_HANDS=6)
     assert post(host, "/api/register", {"username": "alice", "password": "a"})[0] == 200
@@ -97,6 +105,7 @@ def test_register_login_and_play(server):
     code, r = post(host, "/api/login", {"username": "alice", "password": "a"})
     assert code == 200 and r["seat"] == "A"
     assert post(host, "/api/login", {"username": "alice", "password": "nope"})[0] == 401
+    fund(server, "alice", "bob")
 
     url = f"ws://{host}/match/ws"
     out = {}
@@ -167,6 +176,7 @@ def test_profile_api_and_name_in_match(server):
     assert code == 200 and r["display_name"] == "AceBot"
     assert post(host, "/api/profile", {"username": "bob", "password": "x", "display_name": "z"})[0] == 401
     assert post(host, "/api/profile", {"username": "bob", "password": "b", "display_name": "acebot"})[0] == 400
+    fund(server, "alice", "bob")
     url = f"ws://{host}/match/ws"
     out = {}
     ts = [threading.Thread(target=lambda u=u, p=p, s=s: out.update({u: example_bot.play(url, None, "", s, False, username=u, password=p)}))
@@ -174,3 +184,60 @@ def test_profile_api_and_name_in_match(server):
     [t.start() for t in ts]
     [t.join(timeout=60) for t in ts]
     assert out["bob"]["players"]["A"]["name"] == "AceBot" and out["bob"]["players"]["B"]["name"] == "bob"
+
+
+def test_admin_chips_logs_and_permissions(server):
+    host = server(MATCH_HANDS=4)
+    for u in ("alice", "bob", "root"):
+        post(host, "/api/register", {"username": u, "password": u})
+    AccountStore(server.db).set_admin("root", True)
+    A = {"username": "root", "password": "root"}
+    # non-admins are refused
+    assert post(host, "/api/admin/state", {"username": "alice", "password": "alice"})[0] == 403
+    assert post(host, "/api/admin/grant", {"username": "alice", "password": "alice", "target": "alice", "bb": 999})[0] == 403
+    code, st = post(host, "/api/admin/state", A)
+    assert code == 200 and {u["username"] for u in st["users"]} == {"alice", "bob", "root"}
+    assert all(u["balance"] == 0 for u in st["users"])
+
+    # the match waits for chips instead of ending
+    url = f"ws://{host}/match/ws"
+    out = {}
+    ts = [threading.Thread(target=lambda u=u, s=s: out.update({u: example_bot.play(url, None, "", s, False, username=u, password=u)}))
+          for u, s in (("alice", example_bot.decide_random), ("bob", example_bot.decide_call))]
+    [t.start() for t in ts]
+    time.sleep(2.5)
+    code, st = post(host, "/api/admin/state", A)
+    assert st["match"]["hand_no"] == 0 and "等待主辦發籌碼" in st["match"]["waiting_reason"]
+    assert post(host, "/api/admin/grant", {**A, "target": "alice", "bb": 300, "note": "start"})[1]["balance_bb"] == 300
+    assert post(host, "/api/admin/grant", {**A, "target": "bob", "bb": 300})[1]["balance_bb"] == 300
+    assert post(host, "/api/admin/grant", {**A, "target": "nobody", "bb": 1})[0] == 400
+    [t.join(timeout=60) for t in ts]
+    res = out["alice"]
+    assert res["hands"] == 4
+    a, b = res["players"]["A"], res["players"]["B"]
+    assert a["bankroll_start"] == b["bankroll_start"] == 30000
+    # balances persisted in the account database follow the match result
+    store = AccountStore(server.db)
+    assert store.balance("alice") == a["bankroll"] and store.balance("bob") == b["bankroll"]
+    assert store.balance("alice") + store.balance("bob") == 60000
+    assert len(store.ledger()) == 2                       # only the two grants, not every hand
+
+    # logs: players see public only, admins see both; full download is admin-only
+    code, r = post(host, "/api/logs", {"username": "alice", "password": "alice"})
+    assert code == 200 and r["files"] and all(f["kind"] == "public" for f in r["files"])
+    code, r = post(host, "/api/logs", A)
+    kinds = {f["kind"] for f in r["files"]}
+    assert kinds == {"public", "full"}
+    full = next(f["file"] for f in r["files"] if f["kind"] == "full")
+    pub = next(f["file"] for f in r["files"] if f["kind"] == "public")
+    assert post(host, "/api/logs/download", {"username": "alice", "password": "alice", "file": full})[0] == 403
+    for bad in ("../acc.db", "match_x_full.jsonl/../../acc.db", "acc.db"):
+        assert post(host, "/api/logs/download", {**A, "file": bad})[0] == 404
+    req = urllib.request.Request(f"http://{host}/api/logs/download", method="POST", headers={"Content-Type": "application/json"},
+                                 data=json.dumps({"username": "alice", "password": "alice", "file": pub}).encode())
+    lines = [json.loads(l) for l in urllib.request.urlopen(req, timeout=10).read().decode().splitlines()]
+    hands = [l for l in lines if l["type"] == "hand"]
+    assert len(hands) == 4
+    for h in hands:   # folded hands never show hole cards in the public file
+        if h["result"]["type"] == "fold":
+            assert h["hole"] == [None, None]

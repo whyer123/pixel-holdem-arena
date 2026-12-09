@@ -18,6 +18,10 @@
   .msg.ok { color: #6ee07a; } .msg.err { color: #ff6b62; }
   pre { background: #0b0814; padding: 10px; white-space: pre-wrap; word-break: break-all; font-size: 14px; }
   a { color: var(--gold); }
+  .files { list-style: none; padding: 0; margin: 12px 0 0; }
+  .files li { display: flex; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 2px dashed #2c2350; }
+  .files li span { flex: 1; word-break: break-all; font-size: 14px; }
+  .files button { font: inherit; font-size: 14px; padding: 4px 10px; border: 0; cursor: pointer; background: var(--gold); color: #000; }
 </style>
 </head>
 <body>
@@ -42,6 +46,13 @@
     <label for="d">新的顯示名稱</label><input id="d" maxlength="32">
     <div class="row"><button class="b-gold" id="rename">更新名稱</button></div>
     <div class="msg" id="msg2"></div>
+  </div>
+  <div class="panel">
+    <h2>下載牌譜</h2>
+    <p>公開版牌譜：每手的動作、公牌、結果；只有打到攤牌的手牌才看得到雙方底牌，蓋掉的牌不會出現。</p>
+    <div class="row"><button class="b-blue" id="logs">列出牌譜（先在上面填帳號密碼）</button></div>
+    <ul class="files" id="files"></ul>
+    <div class="msg" id="msg3"></div>
   </div>
   <div class="panel">
     <h2>讓機器人用這個帳號連線</h2>
@@ -75,6 +86,27 @@
     const seat = r.seat ? `你在這場比賽的座位 ${r.seat}` : "你不在這場比賽的座位裡（要請主辦排你上場）";
     const shown = r.display_name && r.display_name !== r.username ? `（顯示為 ${r.display_name}）` : "";
     show(`登入成功：${r.username}${shown}。${seat}`, true);
+  };
+  async function download(file) {
+    const r = await fetch("/api/logs/download", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: $("u").value, password: $("p").value, file }) });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); return show(j.error || "下載失敗", false, "msg3"); }
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement("a"); a.href = url; a.download = file; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+  $("logs").onclick = async () => {
+    const r = await call("/api/logs");
+    if (!r.ok) return show(r.error, false, "msg3");
+    const ul = $("files"); ul.innerHTML = "";
+    if (!r.files.length) show("還沒有牌譜", true, "msg3"); else show(r.admin ? "你是管理員，也看得到完整版（full）" : "", true, "msg3");
+    for (const f of r.files) {
+      const li = document.createElement("li");
+      const sp = document.createElement("span");
+      sp.textContent = `${f.file}（${(f.bytes / 1024).toFixed(1)} KB）`;
+      const b = document.createElement("button"); b.textContent = "下載"; b.onclick = () => download(f.file);
+      li.append(sp, b); ul.append(li);
+    }
   };
   $("rename").onclick = async () => {
     const r = await call("/api/profile", { display_name: $("d").value });

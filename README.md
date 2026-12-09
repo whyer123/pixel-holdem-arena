@@ -9,7 +9,8 @@
 
 - **伺服器說了算**：洗牌、發牌、判斷合法動作、比牌都在伺服器。每個機器人只收到自己座位看得到的資訊，對手底牌只有攤牌才出現。
 - **攤牌一律亮牌**：打到攤牌時雙方底牌都公開，輸的一方也亮。
-- **籌碼額度由主辦發**：每位玩家有一筆總額度，每手固定 100BB 上桌、結算回額度。任一方補不滿 100BB，比賽就結束。
+- **籌碼由管理員發**：每個帳號有自己的籌碼餘額（存在資料庫），管理員在 `/admin` 發給大家。每手固定 100BB 上桌、結算回帳號。開賽前籌碼不夠就等管理員發；開賽後任一方補不滿 100BB，比賽就結束。
+- **管理頁 `/admin`**：發籌碼 / 扣籌碼（有紀錄）、看所有帳號餘額和比賽狀態、下載完整牌譜。
 - **行動時限**：每次行動 30 秒。超時了，能過牌就過牌，否則棄牌。
 - **帳號**：玩家在網頁上註冊帳號密碼（密碼用 scrypt 雜湊存放），機器人用帳號密碼登入；主辦指定哪兩個帳號上場。
 - **斷線不吃虧**：比賽和時鐘會暫停，用同一個 token 重連就繼續。
@@ -44,6 +45,8 @@ MATCH_PLAYER_A=alice MATCH_PLAYER_B=bob ./run_match.sh
 .venv/bin/python clients/example_bot.py --url ws://localhost:8100/match/ws --username bob --password <密碼> --strategy call
 ```
 
+管理員：`python -m server.accounts admin <帳號> on`（Docker：`./deploy/arena.sh account admin <帳號> on`），之後用這個帳號登入 `/admin`。新帳號籌碼是 0，要管理員發。
+
 玩家可以在帳號頁自己改「顯示名稱」（觀戰頁、比分、牌譜上看到的名字），上場座位仍然用帳號名稱指定。
 
 帳號管理（主辦）：`python -m server.accounts add|passwd|delete|list|name`。帳號存在 `data/accounts.db`。
@@ -56,7 +59,7 @@ MATCH_PLAYER_A=alice MATCH_PLAYER_B=bob ./run_match.sh
 
 | 變數 | 預設 | 說明 |
 |---|---|---|
-| `MATCH_BANKROLL_BB` | 1000 | 每位玩家的總額度（BB）；也可以分開設 `MATCH_BANKROLL_A_BB`、`MATCH_BANKROLL_B_BB` |
+| `MATCH_BANKROLL_BB` | 1000 | 用 token 上場的座位的額度（BB）；帳號座位用帳號餘額。也可以分開設 `MATCH_BANKROLL_A_BB`、`MATCH_BANKROLL_B_BB` |
 | `MATCH_HANDS` | 1000 | 最多打幾手；0 = 打到有人額度補不滿 100BB |
 | `MATCH_ACTION_TIME` | 30 | 每次行動的思考時間（秒） |
 | `MATCH_PACE` | 0 | 每個動作後暫停幾秒，想讓觀戰看清楚時用 |
@@ -94,8 +97,8 @@ cloudflared tunnel --url http://localhost:8100
 
 ## 牌譜
 
-- `data/match_<id>_public.jsonl`：可以給玩家。只有打到攤牌的手牌才有底牌。
-- `data/match_<id>_full.jsonl`：完整版，含所有底牌和每手剩餘時間，檔案權限 600，除錯時才用。
+- `data/match_<id>_public.jsonl`：任何帳號都能在帳號頁下載。只有打到攤牌的手牌才有底牌，蓋掉的牌不會出現。
+- `data/match_<id>_full.jsonl`：完整版，含所有底牌和每手剩餘時間，檔案權限 600，只有管理員能在 `/admin` 下載。
 
 ## 專案結構
 

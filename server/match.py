@@ -6,7 +6,9 @@ engine.py is the single source of truth: each bot only ever receives what its ow
 may see. Spectators connect to /match/watch (page at /watch) and get public info only.
 
 Rules (wire format in docs/PROTOCOL.md):
-- Bankrolls are issued by the organizer (MATCH_BANKROLL_BB). Every hand each player
+- Bankrolls are issued by the organizer: for account seats they are the account's chip
+  balance (granted by an admin on /admin, persisted in the account database); for token
+  seats MATCH_BANKROLL_BB. Every hand each player
   sits with exactly 100bb out of their bankroll and settles the result afterwards
   (auto top-up / cash-out). If either bankroll can no longer cover 100bb, the match stops.
 - Each decision has its own time limit (MATCH_ACTION_TIME, default 30s). When it runs
@@ -22,6 +24,7 @@ import asyncio
 import hmac
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -131,8 +134,11 @@ class Watcher:
 
 class Match:
     def __init__(self, cfg: MatchConfig, tokens: dict[str, str] | None, log_dir: Path = DATA,
-                 usernames: dict[str, str] | None = None):
+                 usernames: dict[str, str] | None = None, accounts: AccountStore | None = None):
         self.cfg = cfg
+        self.accounts = accounts
+        self.log_dir = log_dir
+        self.waiting_reason = ""
         tokens, usernames = tokens or {}, usernames or {}
         self.players = {s: Player(s, tokens.get(s), cfg.bankroll_bb[s] * cfg.bb, usernames.get(s)) for s in ("A", "B")}
         log_dir.mkdir(parents=True, exist_ok=True)
@@ -212,7 +218,8 @@ class Match:
     def watch_state(self) -> dict:
         return {"type": "watch", "match_id": self.cfg.match_id, "config": self.cfg.public(),
                 "hand_no": self.hand_no, "started": self.started, "finished": self.finished,
-                "end_reason": self.end_reason, "scoreboard": self.scoreboard(), "table": self.current,
+                "end_reason": self.end_reason, "waiting_reason": self.waiting_reason,
+                "scoreboard": self.scoreboard(), "table": self.current,
                 "recent": self.recent}
 
     def broadcast_watch(self) -> None:
@@ -245,6 +252,7 @@ class Match:
     async def run(self) -> None:
         cfg = self.cfg
         try:
+            await self.wait_for_funds()
             i = 0
             while not (reason := self.stop_reason()):
                 seats = self.seating(i)
@@ -275,6 +283,46 @@ class Match:
             print(f"[match {cfg.match_id}] crashed: {e!r}", flush=True)
             raise
 
+    def account_seats(self) -> list[Player]:
+        return [p for p in self.players.values() if p.username and self.accounts is not None]
+
+    async def refresh_balances(self) -> None:
+        for p in self.account_seats():
+            try:
+                bal = await asyncio.to_thread(self.accounts.balance, p.username)
+            except AccountError:
+                bal = 0
+            p.bankroll = p.bankroll_start = bal
+
+    async def wait_for_funds(self) -> None:
+        """Before the first hand: account seats sit with their real balances. If someone cannot
+        cover 100bb yet, wait for an admin to grant chips instead of ending the match."""
+        cfg = self.cfg
+        while True:
+            await self.refresh_balances()
+            short = [p for p in self.players.values() if p.bankroll < cfg.stack]
+            if not short:
+                self.waiting_reason = ""
+                self.broadcast_watch()
+                return
+            reason = "、".join(f"{p.name} 只有 {p.bankroll / cfg.bb:g}BB" for p in short) + f"，等待主辦發籌碼（每手要 {cfg.stack_bb}BB）"
+            if reason != self.waiting_reason:
+                self.waiting_reason = reason
+                self.broadcast_watch()
+                for p in self.players.values():
+                    await p.send({"type": "info", "message": reason})
+            if not self.account_seats():
+                return                      # token seats only: nothing can change, let stop_reason end it
+            await asyncio.sleep(1.0)
+
+    def grant(self, username: str, delta: int) -> None:
+        """An admin changed this account's balance; keep a seated player's live bankroll in step."""
+        for p in self.account_seats():
+            if p.username.lower() == username.lower() and self.started and not self.waiting_reason:
+                p.bankroll += delta
+                p.bankroll_start += delta      # grants are not winnings
+                self.broadcast_watch()
+
     def bankrolls_for(self, p: Player) -> dict:
         return {"you": p.bankroll, "opponent": self.opponent(p).bankroll}
 
@@ -297,6 +345,8 @@ class Match:
         net = h.result["net"]
         for seat, p in enumerate(seats):  # what is left goes back: bankroll moves by the hand's result
             p.bankroll += net[seat]
+            if p.username and self.accounts is not None:
+                await asyncio.to_thread(self.accounts.add_chips, p.username, net[seat])
         for seat, p in enumerate(seats):
             await p.send({"type": "hand_end", "hand_no": self.hand_no, "your_seat": seat, "state": h.view(seat),
                           "net": net[seat], "total_net": p.net, "bankroll": self.bankrolls_for(p)})
@@ -423,14 +473,14 @@ def load_tokens() -> dict[str, str]:
     return {"A": tokens["A"], "B": tokens["B"]}
 
 
-def match_from_env() -> Match:
+def match_from_env(accounts: AccountStore | None = None) -> Match:
     usernames = {s: os.environ[f"MATCH_PLAYER_{s}"].strip() for s in ("A", "B") if os.environ.get(f"MATCH_PLAYER_{s}", "").strip()}
     tok_path = Path(os.environ.get("MATCH_TOKENS", ROOT / "secrets" / "match_tokens.json"))
     tokens = load_tokens() if tok_path.exists() else None
     for s in ("A", "B"):
         if s not in usernames and not (tokens and tokens.get(s)):
             raise SystemExit(f"座位 {s} 沒有指定玩家：設定 MATCH_PLAYER_{s}=帳號，或提供 token 檔 {tok_path}")
-    return Match(MatchConfig.from_env(), tokens, Path(os.environ.get("MATCH_LOG_DIR", DATA)), usernames)
+    return Match(MatchConfig.from_env(), tokens, Path(os.environ.get("MATCH_LOG_DIR", DATA)), usernames, accounts)
 
 
 def client_key(request_or_ws) -> str:
@@ -448,15 +498,15 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
     ip_limit = LoginLimiter(limit=30, window=60)          # per client, failed logins
     reg_limit = LoginLimiter(limit=20, window=3600)       # per client, registrations
 
-    def get_match() -> Match:
-        if state["match"] is None:
-            state["match"] = match_from_env()
-        return state["match"]
-
     def get_accounts() -> AccountStore:
         if state["accounts"] is None:
             state["accounts"] = AccountStore()
         return state["accounts"]
+
+    def get_match() -> Match:
+        if state["match"] is None:
+            state["match"] = match_from_env(get_accounts())
+        return state["match"]
 
     async def check_login(username, password, key: str):
         """Returns (canonical username, None) or (None, error message)."""
@@ -475,6 +525,100 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
     @app.get("/account")
     def account_page():
         return FileResponse(WEB / "account.html")
+
+    @app.get("/admin")
+    def admin_page():
+        return FileResponse(WEB / "admin.html")
+
+    async def read_json(request: Request):
+        try:
+            body = await request.json()
+            return body if isinstance(body, dict) else None
+        except Exception:
+            return None
+
+    async def auth(request: Request, admin: bool = False):
+        """Returns (body, username, None) or (None, None, error response)."""
+        body = await read_json(request)
+        if body is None:
+            return None, None, JSONResponse({"ok": False, "error": "格式錯誤"}, status_code=400)
+        name, err = await check_login(body.get("username"), body.get("password"), client_key(request))
+        if err:
+            return None, None, JSONResponse({"ok": False, "error": err}, status_code=401)
+        if admin and not await asyncio.to_thread(get_accounts().is_admin, name):
+            return None, None, JSONResponse({"ok": False, "error": "需要管理員權限"}, status_code=403)
+        return body, name, None
+
+    LOG_RE = re.compile(r"^match_[A-Za-z0-9._-]+_(public|full)\.jsonl$")
+
+    def log_files(include_full: bool) -> list[dict]:
+        d = get_match().log_dir
+        out = []
+        for f in sorted(d.glob("match_*.jsonl"), key=lambda x: x.stat().st_mtime, reverse=True):
+            m = LOG_RE.match(f.name)
+            if not m or (m.group(1) == "full" and not include_full):
+                continue
+            out.append({"file": f.name, "kind": m.group(1), "bytes": f.stat().st_size, "mtime": f.stat().st_mtime})
+        return out
+
+    @app.post("/api/logs")
+    async def logs_list(request: Request):
+        """Any account: public hand histories. Admins also see the full ones."""
+        body, name, err = await auth(request)
+        if err:
+            return err
+        is_admin = await asyncio.to_thread(get_accounts().is_admin, name)
+        return {"ok": True, "admin": is_admin, "files": log_files(include_full=is_admin)}
+
+    @app.post("/api/logs/download")
+    async def logs_download(request: Request):
+        body, name, err = await auth(request)
+        if err:
+            return err
+        fname = body.get("file")
+        m = LOG_RE.match(fname) if isinstance(fname, str) else None
+        if not m:
+            return JSONResponse({"ok": False, "error": "沒有這個檔案"}, status_code=404)
+        if m.group(1) == "full" and not await asyncio.to_thread(get_accounts().is_admin, name):
+            return JSONResponse({"ok": False, "error": "完整牌譜只有管理員能下載"}, status_code=403)
+        path = get_match().log_dir / fname
+        if not path.is_file():
+            return JSONResponse({"ok": False, "error": "沒有這個檔案"}, status_code=404)
+        return FileResponse(path, media_type="application/x-ndjson", filename=fname)
+
+    @app.post("/api/admin/state")
+    async def admin_state(request: Request):
+        body, name, err = await auth(request, admin=True)
+        if err:
+            return err
+        m = get_match()
+        acc = get_accounts()
+        return {"ok": True, "you": name, "bb": m.cfg.bb,
+                "users": await asyncio.to_thread(acc.users), "ledger": await asyncio.to_thread(acc.ledger, 50),
+                "match": {"match_id": m.cfg.match_id, "config": m.cfg.public(), "hand_no": m.hand_no,
+                          "started": m.started, "finished": m.finished, "end_reason": m.end_reason,
+                          "waiting_reason": m.waiting_reason,
+                          "seats": {s: p.username for s, p in m.players.items()}, "scoreboard": m.scoreboard()},
+                "files": log_files(include_full=True)}
+
+    @app.post("/api/admin/grant")
+    async def admin_grant(request: Request):
+        body, name, err = await auth(request, admin=True)
+        if err:
+            return err
+        m = get_match()
+        try:
+            delta = round(float(body.get("bb")) * m.cfg.bb)
+            target = str(body.get("target") or "")
+            if delta == 0:
+                raise ValueError
+            bal = await asyncio.to_thread(get_accounts().add_chips, target, delta, name, str(body.get("note") or ""))
+        except AccountError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+        except (TypeError, ValueError):
+            return JSONResponse({"ok": False, "error": "BB 數量要是不為 0 的數字"}, status_code=400)
+        m.grant(target, delta)
+        return {"ok": True, "target": target, "delta_bb": delta / m.cfg.bb, "balance_bb": bal / m.cfg.bb}
 
     @app.post("/api/register")
     async def register(request: Request):
