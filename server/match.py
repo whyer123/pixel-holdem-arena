@@ -1,6 +1,7 @@
 """Bot-vs-bot match server (heads-up NLHE) over WebSocket, with read-only spectators.
 
-Two remote bots connect to /match/ws and authenticate with a token. The engine in
+Two remote bots connect to /match/ws and log in with an account (username + password,
+see accounts.py) or an organizer-issued token. The engine in
 engine.py is the single source of truth: each bot only ever receives what its own seat
 may see. Spectators connect to /match/watch (page at /watch) and get public info only.
 
@@ -25,10 +26,11 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from .accounts import AccountError, AccountStore, LoginLimiter
 from .engine import Hand, IllegalAction
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -77,10 +79,11 @@ class MatchConfig:
 class Player:
     """A match slot ("A" or "B"). The connection may come and go; the slot persists."""
 
-    def __init__(self, slot: str, token: str, bankroll: int):
+    def __init__(self, slot: str, token: str | None, bankroll: int, username: str | None = None):
         self.slot = slot
         self.token = token
-        self.name = slot
+        self.username = username      # account that owns this seat (None = token only)
+        self.name = username or slot
         self.ws: WebSocket | None = None
         self.connected = asyncio.Event()
         self.inbox: asyncio.Queue = asyncio.Queue(maxsize=64)
@@ -127,9 +130,11 @@ class Watcher:
 
 
 class Match:
-    def __init__(self, cfg: MatchConfig, tokens: dict[str, str], log_dir: Path = DATA):
+    def __init__(self, cfg: MatchConfig, tokens: dict[str, str] | None, log_dir: Path = DATA,
+                 usernames: dict[str, str] | None = None):
         self.cfg = cfg
-        self.players = {s: Player(s, tokens[s], cfg.bankroll_bb[s] * cfg.bb) for s in ("A", "B")}
+        tokens, usernames = tokens or {}, usernames or {}
+        self.players = {s: Player(s, tokens.get(s), cfg.bankroll_bb[s] * cfg.bb, usernames.get(s)) for s in ("A", "B")}
         log_dir.mkdir(parents=True, exist_ok=True)
         self.public_log = log_dir / f"match_{cfg.match_id}_public.jsonl"
         self.full_log = log_dir / f"match_{cfg.match_id}_full.jsonl"
@@ -149,7 +154,13 @@ class Match:
     # ---------- connections ----------
     def find_player(self, token: str) -> Player | None:
         for p in self.players.values():
-            if hmac.compare_digest(p.token.encode(), token.encode()):
+            if p.token and hmac.compare_digest(p.token.encode(), token.encode()):
+                return p
+        return None
+
+    def find_by_username(self, username: str) -> Player | None:
+        for p in self.players.values():
+            if p.username and p.username.lower() == username.lower():
                 return p
         return None
 
@@ -412,16 +423,89 @@ def load_tokens() -> dict[str, str]:
     return {"A": tokens["A"], "B": tokens["B"]}
 
 
-def create_app(match: Match | None = None) -> FastAPI:
+def match_from_env() -> Match:
+    usernames = {s: os.environ[f"MATCH_PLAYER_{s}"].strip() for s in ("A", "B") if os.environ.get(f"MATCH_PLAYER_{s}", "").strip()}
+    tok_path = Path(os.environ.get("MATCH_TOKENS", ROOT / "secrets" / "match_tokens.json"))
+    tokens = load_tokens() if tok_path.exists() else None
+    for s in ("A", "B"):
+        if s not in usernames and not (tokens and tokens.get(s)):
+            raise SystemExit(f"座位 {s} 沒有指定玩家：設定 MATCH_PLAYER_{s}=帳號，或提供 token 檔 {tok_path}")
+    return Match(MatchConfig.from_env(), tokens, Path(os.environ.get("MATCH_LOG_DIR", DATA)), usernames)
+
+
+def client_key(request_or_ws) -> str:
+    """Who is this, for rate limiting. Behind a Cloudflare tunnel every client looks like
+    127.0.0.1, so prefer the address Cloudflare reports."""
+    h = request_or_ws.headers
+    return h.get("cf-connecting-ip") or (request_or_ws.client.host if request_or_ws.client else "?")
+
+
+def create_app(match: Match | None = None, accounts: AccountStore | None = None) -> FastAPI:
     app = FastAPI(title="Pixel Hold'em match server", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=WEB), name="static")
-    state: dict = {"match": match}
+    state: dict = {"match": match, "accounts": accounts}
+    login_limit = LoginLimiter(limit=10, window=60)       # per username
+    ip_limit = LoginLimiter(limit=30, window=60)          # per client, failed logins
+    reg_limit = LoginLimiter(limit=20, window=3600)       # per client, registrations
 
     def get_match() -> Match:
         if state["match"] is None:
-            state["match"] = Match(MatchConfig.from_env(), load_tokens(),
-                                   Path(os.environ.get("MATCH_LOG_DIR", DATA)))
+            state["match"] = match_from_env()
         return state["match"]
+
+    def get_accounts() -> AccountStore:
+        if state["accounts"] is None:
+            state["accounts"] = AccountStore()
+        return state["accounts"]
+
+    async def check_login(username, password, key: str):
+        """Returns (canonical username, None) or (None, error message)."""
+        if not isinstance(username, str) or not isinstance(password, str):
+            return None, "需要帳號和密碼"
+        ukey = username.strip().lower()
+        if login_limit.blocked(ukey) or ip_limit.blocked(key):
+            return None, "登入失敗太多次，請一分鐘後再試"
+        name = await asyncio.to_thread(get_accounts().verify, username, password)
+        if name is None:
+            login_limit.failed(ukey)
+            ip_limit.failed(key)
+            return None, "帳號或密碼錯誤"
+        return name, None
+
+    @app.get("/account")
+    def account_page():
+        return FileResponse(WEB / "account.html")
+
+    @app.post("/api/register")
+    async def register(request: Request):
+        if os.environ.get("MATCH_REGISTRATION", "open") == "closed":
+            return JSONResponse({"ok": False, "error": "主辦關閉了註冊"}, status_code=403)
+        key = client_key(request)
+        if reg_limit.blocked(key):
+            return JSONResponse({"ok": False, "error": "註冊太頻繁，請稍後再試"}, status_code=429)
+        try:
+            body = await request.json()
+            name = await asyncio.to_thread(get_accounts().create, body.get("username"), body.get("password"))
+        except AccountError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+        except Exception:
+            return JSONResponse({"ok": False, "error": "格式錯誤"}, status_code=400)
+        reg_limit.failed(key)  # counts every registration
+        return {"ok": True, "username": name}
+
+    @app.post("/api/login")
+    async def login(request: Request):
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "格式錯誤"}, status_code=400)
+        name, err = await check_login(body.get("username"), body.get("password"), client_key(request))
+        if err:
+            return JSONResponse({"ok": False, "error": err}, status_code=401)
+        m = get_match()
+        p = m.find_by_username(name)
+        return {"ok": True, "username": name, "seat": p.slot if p else None,
+                "match_id": m.cfg.match_id, "started": m.started, "finished": m.finished}
 
     @app.get("/")
     @app.get("/watch")
@@ -463,13 +547,27 @@ def create_app(match: Match | None = None) -> FastAPI:
         except Exception:
             await ws.close(code=4001, reason="expected hello")
             return
-        token = hello.get("token") if isinstance(hello, dict) else None
-        p = m.find_player(token) if isinstance(token, str) and hello.get("type") == "hello" else None
+        p, name = None, None
+        if isinstance(hello, dict) and hello.get("type") == "hello":
+            if "username" in hello:
+                uname, err = await check_login(hello.get("username"), hello.get("password"), client_key(ws))
+                if err:
+                    await asyncio.sleep(1.0)
+                    await ws.close(code=4003, reason="bad credentials")
+                    return
+                p = m.find_by_username(uname)
+                if p is None:
+                    await ws.close(code=4004, reason="not a player in this match")
+                    return
+                name = uname
+            elif isinstance(hello.get("token"), str):
+                p = m.find_player(hello["token"])
         if p is None:
-            await asyncio.sleep(1.0)  # slow down token guessing
-            await ws.close(code=4003, reason="bad token")
+            await asyncio.sleep(1.0)  # slow down guessing
+            await ws.close(code=4003, reason="bad credentials")
             return
-        name = str(hello.get("name") or p.slot)[:MAX_NAME_LEN]
+        if name is None:
+            name = p.username or str(hello.get("name") or p.slot)[:MAX_NAME_LEN]
         await m.attach(p, ws, name)
         try:
             while True:

@@ -1,0 +1,143 @@
+"""Accounts: unit tests for the store, end-to-end tests for register / login / bots logging in."""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from server.accounts import AccountError, AccountStore
+
+websockets = pytest.importorskip("websockets")
+from websockets.sync.client import connect  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "clients"))
+import example_bot  # noqa: E402
+
+
+# ---------------- store ----------------
+def test_store(tmp_path):
+    st = AccountStore(tmp_path / "a.db")
+    assert st.create("Alice", "pw1") == "Alice"
+    with pytest.raises(AccountError):
+        st.create("alice", "other")                # case-insensitive duplicate
+    with pytest.raises(AccountError):
+        st.create("", "x")
+    with pytest.raises(AccountError):
+        st.create("bob", "")
+    assert st.verify("alice", "pw1") == "Alice"    # canonical name comes back
+    assert st.verify("alice", "wrong") is None
+    assert st.verify("nobody", "pw1") is None
+    st.set_password("Alice", "pw2")
+    assert st.verify("Alice", "pw1") is None and st.verify("Alice", "pw2") == "Alice"
+    raw = (tmp_path / "a.db").read_bytes()
+    assert b"pw2" not in raw                       # never stored in plain text
+    st.delete("alice")
+    assert not st.exists("Alice")
+
+
+# ---------------- end to end ----------------
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture
+def server(tmp_path):
+    procs = []
+
+    def start(**env):
+        port = free_port()
+        e = {**os.environ, "MATCH_ACCOUNTS_DB": str(tmp_path / "acc.db"), "MATCH_TOKENS": str(tmp_path / "none.json"),
+             "MATCH_LOG_DIR": str(tmp_path), "MATCH_ID": "t", "MATCH_PLAYER_A": "alice", "MATCH_PLAYER_B": "bob",
+             **{k: str(v) for k, v in env.items()}}
+        p = subprocess.Popen([sys.executable, "-m", "uvicorn", "server.match:app", "--host", "127.0.0.1",
+                              "--port", str(port), "--log-level", "warning"], cwd=ROOT, env=e)
+        procs.append(p)
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.1).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        return f"127.0.0.1:{port}"
+
+    yield start
+    for p in procs:
+        p.terminate()
+        p.wait(timeout=5)
+
+
+def post(host, path, body):
+    req = urllib.request.Request(f"http://{host}{path}", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def test_register_login_and_play(server):
+    host = server(MATCH_HANDS=6)
+    assert post(host, "/api/register", {"username": "alice", "password": "a"})[0] == 200
+    assert post(host, "/api/register", {"username": "bob", "password": "b"})[0] == 200
+    code, r = post(host, "/api/register", {"username": "ALICE", "password": "x"})
+    assert code == 400 and "已經" in r["error"]
+    code, r = post(host, "/api/login", {"username": "alice", "password": "a"})
+    assert code == 200 and r["seat"] == "A"
+    assert post(host, "/api/login", {"username": "alice", "password": "nope"})[0] == 401
+
+    url = f"ws://{host}/match/ws"
+    out = {}
+
+    def go(user, pw, strat):
+        out[user] = example_bot.play(url, None, "", strat, False, username=user, password=pw)
+
+    ts = [threading.Thread(target=go, args=a) for a in (("alice", "a", example_bot.decide_random),
+                                                       ("bob", "b", example_bot.decide_call))]
+    [t.start() for t in ts]
+    [t.join(timeout=60) for t in ts]
+    res = out["alice"]
+    assert res["hands"] == 6
+    assert res["players"]["A"]["name"] == "alice" and res["players"]["B"]["name"] == "bob"
+
+
+def test_bad_password_and_outsider_rejected(server):
+    host = server(MATCH_HANDS=2)
+    post(host, "/api/register", {"username": "alice", "password": "a"})
+    post(host, "/api/register", {"username": "carol", "password": "c"})
+    url = f"ws://{host}/match/ws"
+    for creds, code in (({"username": "alice", "password": "wrong"}, 4003),
+                        ({"username": "carol", "password": "c"}, 4004),        # real account, but not seated
+                        ({"token": "whatever-token-123"}, 4003)):            # no token file in account mode
+        with connect(url) as ws:
+            ws.send(json.dumps({"type": "hello", **creds}))
+            with pytest.raises(websockets.exceptions.ConnectionClosed) as e:
+                ws.recv(timeout=5)
+        assert e.value.rcvd.code == code
+
+
+def test_login_rate_limit(server):
+    host = server(MATCH_HANDS=2)
+    post(host, "/api/register", {"username": "alice", "password": "a"})
+    codes = [post(host, "/api/login", {"username": "alice", "password": "bad"})[0] for _ in range(10)]
+    assert codes == [401] * 10
+    code, r = post(host, "/api/login", {"username": "alice", "password": "a"})   # even the right password waits
+    assert code == 401 and "太多次" in r["error"]
+
+
+def test_registration_can_be_closed(server):
+    host = server(MATCH_HANDS=2, MATCH_REGISTRATION="closed")
+    code, r = post(host, "/api/register", {"username": "x", "password": "y"})
+    assert code == 403

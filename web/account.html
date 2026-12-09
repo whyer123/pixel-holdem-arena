@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PIXEL HOLD'EM · 帳號</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/fonts/fonts.css">
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .wrap { max-width: 520px; margin: 32px auto; padding: 0 16px; display: flex; flex-direction: column; gap: 20px; }
+  .panel label { display: block; margin: 10px 0 4px; color: var(--muted); }
+  .panel input { width: 100%; font: inherit; font-size: 16px; padding: 8px 10px; background: var(--bg2); color: var(--ink); border: 0; box-shadow: inset 0 -4px 0 rgba(0,0,0,.4); }
+  .row { display: flex; gap: 12px; margin-top: 16px; }
+  .row button { flex: 1; font: inherit; font-size: 16px; padding: 10px; border: 0; cursor: pointer; color: #000; box-shadow: inset 0 -4px 0 rgba(0,0,0,.3); }
+  .b-gold { background: var(--gold); } .b-blue { background: #8fd3ff; }
+  .msg { min-height: 24px; margin-top: 12px; }
+  .msg.ok { color: #6ee07a; } .msg.err { color: #ff6b62; }
+  pre { background: #0b0814; padding: 10px; white-space: pre-wrap; word-break: break-all; font-size: 14px; }
+  a { color: var(--gold); }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="logo">PIXEL<span>HOLD'EM</span></div>
+  <div class="stats"><div class="stat"><a href="/watch">觀戰頁 →</a></div></div>
+</header>
+<main class="wrap">
+  <div class="panel">
+    <h2>帳號</h2>
+    <label for="u">帳號</label><input id="u" autocomplete="username" maxlength="32">
+    <label for="p">密碼</label><input id="p" type="password" autocomplete="current-password">
+    <div class="row">
+      <button class="b-gold" id="reg">註冊</button>
+      <button class="b-blue" id="login">登入檢查</button>
+    </div>
+    <div class="msg" id="msg"></div>
+  </div>
+  <div class="panel">
+    <h2>讓機器人用這個帳號連線</h2>
+    <p>連線後第一則訊息送：</p>
+    <pre>{"type": "hello", "username": "你的帳號", "password": "你的密碼"}</pre>
+    <p>範例客戶端：</p>
+    <pre id="cmd">python clients/example_bot.py --url wss://這個網址/match/ws --username 你的帳號 --password 你的密碼</pre>
+    <p>要上場比賽，還需要主辦把你的帳號排進座位。登入檢查會顯示你目前有沒有在這場比賽裡。</p>
+  </div>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  $("cmd").textContent = `python clients/example_bot.py --url ${proto}://${location.host}/match/ws --username 你的帳號 --password 你的密碼`;
+  function show(text, ok) { const m = $("msg"); m.textContent = text; m.className = "msg " + (ok ? "ok" : "err"); }
+  async function call(path) {
+    const body = JSON.stringify({ username: $("u").value, password: $("p").value });
+    try {
+      const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      return await r.json();
+    } catch (e) { return { ok: false, error: "連不到伺服器" }; }
+  }
+  $("reg").onclick = async () => {
+    const r = await call("/api/register");
+    show(r.ok ? `註冊成功：${r.username}` : r.error, r.ok);
+  };
+  $("login").onclick = async () => {
+    const r = await call("/api/login");
+    if (!r.ok) return show(r.error, false);
+    const seat = r.seat ? `你在這場比賽的座位 ${r.seat}` : "你不在這場比賽的座位裡（要請主辦排你上場）";
+    show(`登入成功：${r.username}。${seat}`, true);
+  };
+})();
+</script>
+</body>
+</html>

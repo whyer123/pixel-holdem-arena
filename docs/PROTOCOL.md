@@ -6,13 +6,13 @@
 ## 你會拿到
 
 - **網址**：例如 `wss://xxxx.trycloudflare.com/match/ws`（每次比賽可能不同，賽前會給）
-- **token**：一串密碼，連線時要帶上。不要外流，別人拿到就能冒充你。
+- **帳號密碼**：到 `https://<同一個網址>/account` 自己註冊，再請主辦把你的帳號排進座位。（或者主辦直接發給你一個 **token**。）不要外流，別人拿到就能冒充你。
 
 最快的開始方式：改 `clients/example_bot.py` 的決策函式。
 
 ```bash
 pip install websockets
-python example_bot.py --url wss://xxxx.trycloudflare.com/match/ws --token 你的token --name 你的名字 --strategy random
+python example_bot.py --url wss://xxxx.trycloudflare.com/match/ws --username 你的帳號 --password 你的密碼 --strategy random
 ```
 
 ## 比賽規則
@@ -39,8 +39,10 @@ python example_bot.py --url wss://xxxx.trycloudflare.com/match/ws --token 你的
 **1. 連線後第一則必須是 hello**（10 秒內，否則斷線）
 
 ```json
-{"type": "hello", "token": "你的token", "name": "我的bot"}
+{"type": "hello", "username": "你的帳號", "password": "你的密碼"}
 ```
+
+用 token 的話：`{"type": "hello", "token": "你的token", "name": "我的bot"}`。用帳號登入時，顯示名稱就是帳號名稱。
 
 **2. 行動**（只在收到 `action_request` 後送，`seq` 要照抄）
 
@@ -73,7 +75,7 @@ python example_bot.py --url wss://xxxx.trycloudflare.com/match/ws --token 你的
 | `info` | 對手斷線、重連等 | `message` |
 | `match_end` | 比賽結束 | `reason`（結束原因）、`players`（雙方成績與最終額度）、`you` |
 
-驗證失敗時，伺服器會以代碼 4003 關閉連線。
+驗證失敗時，伺服器會以代碼 4003 關閉連線；帳號密碼正確但不在這場比賽的座位裡，代碼 4004。同一個帳號一分鐘內登入失敗 10 次會暫時鎖住一分鐘。
 
 ### `state` 的內容
 

@@ -1,7 +1,8 @@
 """Example bot client for the Pixel Hold'em match server.
 
     pip install websockets
-    python clients/example_bot.py --url wss://xxxx.trycloudflare.com/match/ws --token <TOKEN> --name mybot
+    python clients/example_bot.py --url wss://xxxx.trycloudflare.com/match/ws --username <帳號> --password <密碼>
+    python clients/example_bot.py --url ... --token <TOKEN> --name mybot      # 主辦發的 token 也可以
 
 Strategies (--strategy):
   random  random legal action (default, only depends on `websockets`)
@@ -48,9 +49,13 @@ def decide_call(state: dict, seat: int) -> dict:
 STRATEGIES = {"random": decide_random, "call": decide_call}
 
 
-def play(url: str, token: str, name: str, decide, verbose: bool) -> dict | None:
+def play(url: str, token: str | None, name: str, decide, verbose: bool,
+         username: str | None = None, password: str | None = None) -> dict | None:
     with connect(url, open_timeout=15, ping_interval=20, max_size=2**20) as ws:
-        ws.send(json.dumps({"type": "hello", "token": token, "name": name}))
+        if username:
+            ws.send(json.dumps({"type": "hello", "username": username, "password": password}))
+        else:
+            ws.send(json.dumps({"type": "hello", "token": token, "name": name}))
         for raw in ws:
             msg = json.loads(raw)
             t = msg["type"]
@@ -77,19 +82,25 @@ def play(url: str, token: str, name: str, decide, verbose: bool) -> dict | None:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", required=True, help="例如 wss://xxxx.trycloudflare.com/match/ws")
-    ap.add_argument("--token", required=True)
+    ap.add_argument("--token")
+    ap.add_argument("--username")
+    ap.add_argument("--password")
     ap.add_argument("--name", default="bot")
     ap.add_argument("--strategy", choices=STRATEGIES, default="random")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
+    if not args.token and not (args.username and args.password is not None):
+        ap.error("需要 --username 和 --password，或 --token")
     decide = STRATEGIES[args.strategy]
     while True:  # reconnect on network hiccups; the server pauses the match meanwhile
         try:
-            play(args.url, args.token, args.name, decide, args.verbose)
+            play(args.url, args.token, args.name, decide, args.verbose, args.username, args.password)
             return
         except (ConnectionClosed, OSError) as e:
             if isinstance(e, ConnectionClosed) and e.rcvd and e.rcvd.code == 4003:
-                sys.exit("token 錯誤")
+                sys.exit("帳號密碼或 token 錯誤")
+            if isinstance(e, ConnectionClosed) and e.rcvd and e.rcvd.code == 4004:
+                sys.exit("這個帳號不在這場比賽的座位裡，請主辦把你排上場")
             print(f"連線中斷（{e}），3 秒後重連...")
             time.sleep(3)
 

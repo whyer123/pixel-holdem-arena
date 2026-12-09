@@ -11,6 +11,7 @@
 - **攤牌一律亮牌**：打到攤牌時雙方底牌都公開，輸的一方也亮。
 - **籌碼額度由主辦發**：每位玩家有一筆總額度，每手固定 100BB 上桌、結算回額度。任一方補不滿 100BB，比賽就結束。
 - **行動時限**：每次行動 30 秒。超時了，能過牌就過牌，否則棄牌。
+- **帳號**：玩家在網頁上註冊帳號密碼（密碼用 scrypt 雜湊存放），機器人用帳號密碼登入；主辦指定哪兩個帳號上場。
 - **斷線不吃虧**：比賽和時鐘會暫停，用同一個 token 重連就繼續。
 - **兩份牌譜**：公開版（沒攤牌的底牌已剔除）和完整版（除錯用）。
 - **觀戰頁**：只顯示公開資訊、無法操作，可以調播放速度。
@@ -27,14 +28,27 @@
 - 觀戰：`http://localhost:8100/watch`
 - 狀態：`http://localhost:8100/match/status`
 
-第一次執行會在 `secrets/match_tokens.json` 產生 A、B 兩個 token，分別給兩位玩家。要換新的就刪掉這個檔案。
+### 用帳號比賽（建議）
 
-另開兩個終端機，各跑一個範例機器人試試：
+1. 玩家到 `http://localhost:8100/account` 註冊帳號密碼（或主辦用指令幫忙建：`.venv/bin/python -m server.accounts add alice`）。
+2. 主辦指定上場的兩個帳號，再啟動：
 
 ```bash
-.venv/bin/python clients/example_bot.py --url ws://localhost:8100/match/ws --token <A 的 token> --name alice --strategy random
-.venv/bin/python clients/example_bot.py --url ws://localhost:8100/match/ws --token <B 的 token> --name bob --strategy call
+MATCH_PLAYER_A=alice MATCH_PLAYER_B=bob ./run_match.sh
 ```
+
+3. 機器人用帳號密碼連線：
+
+```bash
+.venv/bin/python clients/example_bot.py --url ws://localhost:8100/match/ws --username alice --password <密碼> --strategy random
+.venv/bin/python clients/example_bot.py --url ws://localhost:8100/match/ws --username bob --password <密碼> --strategy call
+```
+
+帳號管理（主辦）：`python -m server.accounts add|passwd|delete|list`。帳號存在 `data/accounts.db`。
+
+### 用 token 比賽
+
+沒有指定 `MATCH_PLAYER_A/B` 的座位，改用 `secrets/match_tokens.json` 裡的 token（第一次執行自動產生），連線時用 `--token`。要換新的就刪掉這個檔案。
 
 ### 設定（環境變數）
 
@@ -44,6 +58,9 @@
 | `MATCH_HANDS` | 1000 | 最多打幾手；0 = 打到有人額度補不滿 100BB |
 | `MATCH_ACTION_TIME` | 30 | 每次行動的思考時間（秒） |
 | `MATCH_PACE` | 0 | 每個動作後暫停幾秒，想讓觀戰看清楚時用 |
+| `MATCH_PLAYER_A` / `MATCH_PLAYER_B` | （無） | 上場的帳號；沒設的座位改用 token |
+| `MATCH_REGISTRATION` | open | 設成 `closed` 就關閉網頁註冊 |
+| `MATCH_ACCOUNTS_DB` | data/accounts.db | 帳號資料庫位置 |
 | `PORT` | 8100 | 埠號 |
 
 ### 讓遠端的人連線
@@ -73,7 +90,8 @@ server/
   evaluator.py   7 張牌牌型判斷
   engine.py      單挑規則：盲注、最小加注、全下、退回未被跟注的籌碼、比牌
   match.py       比賽伺服器（FastAPI + WebSocket）、額度、時鐘、牌譜、觀戰
-web/             觀戰頁（像素風，字型已內建）
+  accounts.py    帳號（SQLite + scrypt）、管理指令
+web/             觀戰頁、帳號頁（像素風，字型已內建）
 clients/         範例機器人
 docs/PROTOCOL.md 連線協定
 tests/           單元測試與端對端測試（真的起伺服器、用 WebSocket 對打）
