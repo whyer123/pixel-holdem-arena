@@ -96,6 +96,12 @@ class Player:
         self.timeouts = 0
         self.illegal = 0
         self.time_left = 0.0  # current decision
+        self.ready = token is not None   # account seats confirm by hand; organizer-issued tokens are pre-approved
+        self.client = None               # "bot" | "web" while connected
+
+    @property
+    def seated(self) -> bool:
+        return self.username is not None or self.token is not None
 
     @property
     def net(self) -> int:
@@ -168,6 +174,7 @@ class Match:
         self.current_by_slot: dict[str, dict] = {}
         self.recent: list[dict] = []          # public results of the last hands, for spectators
         self.current: dict | None = None      # latest public table snapshot
+        self.stop_requested = ""
 
     # ---------- connections ----------
     def find_player(self, token: str) -> Player | None:
@@ -193,7 +200,7 @@ class Match:
         for slot in ("A", "B"):
             p = self.players[slot]
             if p.username is None and p.token is None:
-                p.username, p.name = username, display
+                p.username, p.name, p.ready = username, display, False
                 try:
                     p.bankroll = p.bankroll_start = self.accounts.balance(username)
                 except AccountError:
@@ -206,9 +213,9 @@ class Match:
     def opponent(self, p: Player) -> Player:
         return self.players["B" if p.slot == "A" else "A"]
 
-    async def attach(self, p: Player, ws: WebSocket, name: str) -> None:
+    async def attach(self, p: Player, ws: WebSocket, name: str, client: str = "bot") -> None:
         old = p.ws
-        p.ws, p.name = ws, name
+        p.ws, p.name, p.client = ws, name, client
         while not p.inbox.empty():
             p.inbox.get_nowait()
         p.connected.set()
@@ -224,17 +231,55 @@ class Match:
             await p.send({"type": "match_end", **self.summary_for(p)})
             return
         opp = self.opponent(p)
-        if not opp.connected.is_set():
-            await p.send({"type": "waiting", "message": "等待對手連線"})
-        if not self.started and all(x.connected.is_set() for x in self.players.values()):
+        if self.started:
+            await opp.send({"type": "info", "message": f"{name} 已重新連線"})
+        else:
+            await p.send({"type": "waiting", "message": self.start_blocker() or "即將開始"})
+            await opp.send({"type": "info", "message": f"{name} 的{'機器人' if client == 'bot' else '網頁'}已連上"})
+            self.maybe_start()
+
+    def start_blocker(self) -> str:
+        """Why the match has not started yet ('' = it can start)."""
+        need = []
+        for p in self.players.values():
+            if not p.seated:
+                need.append(f"座位 {p.slot} 還沒有人入座")
+            elif not p.connected.is_set():
+                need.append(f"等待 {p.name} 連線（機器人或網頁）")
+            elif not p.ready:
+                need.append(f"等待 {p.name} 按準備")
+        return "；".join(need)
+
+    def maybe_start(self) -> None:
+        if not self.started and not self.finished and not self.start_blocker():
             self.started = True
             self.task = asyncio.create_task(self.run())
-        elif self.started:
-            await opp.send({"type": "info", "message": f"{name} 已重新連線"})
+        self.broadcast_watch()
+
+    def set_ready(self, p: Player, ready: bool) -> str:
+        if self.started:
+            return "比賽已經開始了"
+        p.ready = bool(ready)
+        print(f"[match {self.cfg.match_id}] {p.name} {'準備好了' if p.ready else '取消準備'}", flush=True)
+        self.maybe_start()
+        return ""
+
+    def clear_seat(self, slot: str) -> str:
+        if self.started and not self.finished:
+            return "比賽進行中不能清空座位，先結束比賽"
+        p = self.players[slot]
+        p.username, p.token, p.ready, p.name, p.bankroll, p.bankroll_start = None, None, False, "（空位）", 0, 0
+        ws, p.ws, p.client = p.ws, None, None
+        p.connected.clear()
+        self.current_by_slot.pop(slot, None)
+        if ws is not None:
+            asyncio.create_task(_close(ws, 4011, "seat cleared by admin"))
+        self.broadcast_watch()
+        return ""
 
     async def detach(self, p: Player, ws: WebSocket) -> None:
         if p.ws is ws:
-            p.ws = None
+            p.ws, p.client = None, None
             p.connected.clear()
             self.broadcast_watch()
             if self.started and not self.finished:
@@ -245,13 +290,15 @@ class Match:
         bb = self.cfg.bb
         return {s: {"name": p.name, "connected": p.connected.is_set(), "bankroll": p.bankroll,
                     "net": p.net, "bb_per_100": round(p.net / bb / self.hand_no * 100, 1) if self.hand_no else 0.0,
-                    "timeouts": p.timeouts}
+                    "timeouts": p.timeouts, "seated": p.seated, "ready": p.ready, "client": p.client,
+                    "account": p.username}
                 for s, p in self.players.items()}
 
     def watch_state(self) -> dict:
         return {"type": "watch", "match_id": self.cfg.match_id, "config": self.cfg.public(),
                 "hand_no": self.hand_no, "started": self.started, "finished": self.finished,
                 "end_reason": self.end_reason, "waiting_reason": self.waiting_reason,
+                "start_blocker": "" if self.started else self.start_blocker(),
                 "scoreboard": self.scoreboard(), "table": self.current,
                 "recent": self.recent}
 
@@ -286,6 +333,8 @@ class Match:
 
     def stop_reason(self) -> str:
         cfg = self.cfg
+        if self.stop_requested:
+            return self.stop_requested
         broke = [p for p in self.players.values() if p.bankroll < cfg.stack]
         if broke:
             return "、".join(f"{p.name} 的籌碼剩 {p.bankroll / cfg.bb:g}BB，補不滿 {cfg.stack_bb}BB" for p in broke)
@@ -508,6 +557,13 @@ class Match:
 
 
 # ---------------- FastAPI wiring ----------------
+async def _close(ws: WebSocket, code: int, reason: str) -> None:
+    try:
+        await ws.close(code=code, reason=reason)
+    except Exception:
+        pass
+
+
 def load_tokens() -> dict[str, str]:
     path = Path(os.environ.get("MATCH_TOKENS", ROOT / "secrets" / "match_tokens.json"))
     with path.open(encoding="utf-8") as f:
@@ -633,6 +689,111 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
             return JSONResponse({"ok": False, "error": "沒有這個檔案"}, status_code=404)
         return FileResponse(path, media_type="application/x-ndjson", filename=fname)
 
+    def session_user(token) -> str | None:
+        entry = sessions.get(token) if isinstance(token, str) else None
+        if entry is None or entry[1] < time.time():
+            return None
+        return entry[0]
+
+    async def seat_auth(request: Request):
+        body = await read_json(request)
+        name = session_user(body.get("session")) if body else None
+        if name is None:
+            return None, None, JSONResponse({"ok": False, "error": "登入已過期，請重新登入"}, status_code=401)
+        return body, name, None
+
+    @app.post("/api/seat/take")
+    async def seat_take(request: Request):
+        """Sit down at the table (first come, first seated). Admins cannot take a seat."""
+        body, name, err = await seat_auth(request)
+        if err:
+            return err
+        if await asyncio.to_thread(get_accounts().is_admin, name):
+            return JSONResponse({"ok": False, "error": "管理員帳號不能入座"}, status_code=403)
+        display = await asyncio.to_thread(get_accounts().display_name, name)
+        p = get_match().claim_seat(name, display)
+        if p is None:
+            return JSONResponse({"ok": False, "error": "座位都滿了"}, status_code=409)
+        return {"ok": True, "seat": p.slot}
+
+    @app.post("/api/seat/ready")
+    async def seat_ready(request: Request):
+        body, name, err = await seat_auth(request)
+        if err:
+            return err
+        m = get_match()
+        p = m.find_by_username(name)
+        if p is None:
+            return JSONResponse({"ok": False, "error": "你沒有入座"}, status_code=409)
+        msg = m.set_ready(p, bool(body.get("ready", True)))
+        if msg:
+            return JSONResponse({"ok": False, "error": msg}, status_code=409)
+        return {"ok": True, "ready": p.ready, "started": m.started}
+
+    def replace_match(cfg: MatchConfig) -> Match:
+        """Start a fresh match on the same table: seated accounts stay seated (not ready), spectators
+        keep watching, player connections are closed so bots reconnect to the new match."""
+        old = get_match()
+        if old.task is not None and not old.task.done():
+            old.task.cancel()
+        usernames = {s: p.username for s, p in old.players.items() if p.username}
+        new = Match(cfg, None, old.log_dir, usernames, get_accounts())
+        for s, p in old.players.items():
+            if p.username:
+                new.players[s].name = p.name
+        new.watchers, new.seat_watchers = old.watchers, old.seat_watchers
+        old.watchers, old.seat_watchers = set(), {"A": set(), "B": set()}   # the old match must not push stale frames
+        state["match"] = new
+        for p in old.players.values():
+            if p.ws is not None:
+                asyncio.create_task(_close(p.ws, 4010, "new match"))
+        new.broadcast_watch()
+        return new
+
+    @app.post("/api/admin/new_match")
+    async def admin_new_match(request: Request):
+        body, name, err = await auth(request, admin=True)
+        if err:
+            return err
+        old = get_match()
+        if old.started and not old.finished and not body.get("force"):
+            return JSONResponse({"ok": False, "error": "比賽還在進行，請先結束比賽"}, status_code=409)
+        cfg = MatchConfig.from_env()
+        try:
+            if body.get("hands") not in (None, ""):
+                cfg.hands = max(0, int(body["hands"]))
+            if body.get("action_time") not in (None, ""):
+                cfg.action_time = min(600.0, max(1.0, float(body["action_time"])))
+        except (TypeError, ValueError):
+            return JSONResponse({"ok": False, "error": "手數和秒數要是數字"}, status_code=400)
+        cfg.match_id = time.strftime("%Y%m%d-%H%M%S")
+        m = replace_match(cfg)
+        return {"ok": True, "match_id": m.cfg.match_id}
+
+    @app.post("/api/admin/end_match")
+    async def admin_end_match(request: Request):
+        body, name, err = await auth(request, admin=True)
+        if err:
+            return err
+        m = get_match()
+        if not m.started or m.finished:
+            return JSONResponse({"ok": False, "error": "沒有進行中的比賽"}, status_code=409)
+        m.stop_requested = f"管理員 {name} 結束比賽"
+        return {"ok": True, "note": "這一手打完就結束"}
+
+    @app.post("/api/admin/clear_seat")
+    async def admin_clear_seat(request: Request):
+        body, name, err = await auth(request, admin=True)
+        if err:
+            return err
+        slot = body.get("slot")
+        if slot not in ("A", "B"):
+            return JSONResponse({"ok": False, "error": "座位要是 A 或 B"}, status_code=400)
+        msg = get_match().clear_seat(slot)
+        if msg:
+            return JSONResponse({"ok": False, "error": msg}, status_code=409)
+        return {"ok": True}
+
     @app.post("/api/admin/state")
     async def admin_state(request: Request):
         body, name, err = await auth(request, admin=True)
@@ -722,10 +883,7 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
             return JSONResponse({"ok": False, "error": err}, status_code=401)
         m = get_match()
         display = await asyncio.to_thread(get_accounts().display_name, name)
-        if await asyncio.to_thread(get_accounts().is_admin, name):
-            p = m.find_by_username(name)          # admins only sit if the organizer seated them explicitly
-        else:
-            p = m.claim_seat(name, display)
+        p = m.find_by_username(name)              # logging in does not take a seat; /api/seat/take does
         now = time.time()
         for k in [k for k, (_, exp) in sessions.items() if exp < now]:
             sessions.pop(k, None)
@@ -808,9 +966,19 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
         except Exception:
             await ws.close(code=4001, reason="expected hello")
             return
-        p, name = None, None
+        p, name, client = None, None, "bot"
         if isinstance(hello, dict) and hello.get("type") == "hello":
-            if "username" in hello:
+            if "session" in hello:                       # a person playing from the browser
+                uname = session_user(hello.get("session"))
+                if uname is None:
+                    await ws.close(code=4003, reason="please log in again")
+                    return
+                p = m.find_by_username(uname)
+                if p is None:
+                    await ws.close(code=4004, reason="not seated")
+                    return
+                name, client = p.name, "web"
+            elif "username" in hello:
                 uname, err = await check_login(hello.get("username"), hello.get("password"), client_key(ws))
                 if err:
                     await asyncio.sleep(1.0)
@@ -832,7 +1000,7 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
             return
         if name is None:
             name = p.username or str(hello.get("name") or p.slot)[:MAX_NAME_LEN]
-        await m.attach(p, ws, name)
+        await m.attach(p, ws, name, client)
         try:
             while True:
                 msg = await ws.receive_json()

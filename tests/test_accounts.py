@@ -90,6 +90,18 @@ def post(host, path, body):
         return e.code, json.loads(e.read())
 
 
+def sit_ready(host, user, pw=None, take=True):
+    """Log in, take a seat (unless assigned by the organizer) and press ready."""
+    code, r = post(host, "/api/login", {"username": user, "password": pw or user})
+    assert code == 200, r
+    if take:
+        code, t = post(host, "/api/seat/take", {"session": r["session"]})
+        assert code == 200, t
+    code, x = post(host, "/api/seat/ready", {"session": r["session"], "ready": True})
+    assert code == 200, x
+    return r["session"]
+
+
 def fund(server, *users, bb=1000):
     st = AccountStore(server.db)
     for u in users:
@@ -106,6 +118,8 @@ def test_register_login_and_play(server):
     assert code == 200 and r["seat"] == "A"
     assert post(host, "/api/login", {"username": "alice", "password": "nope"})[0] == 401
     fund(server, "alice", "bob")
+    sit_ready(host, "alice", "a", take=False)
+    sit_ready(host, "bob", "b", take=False)
 
     url = f"ws://{host}/match/ws"
     out = {}
@@ -177,6 +191,8 @@ def test_profile_api_and_name_in_match(server):
     assert post(host, "/api/profile", {"username": "bob", "password": "x", "display_name": "z"})[0] == 401
     assert post(host, "/api/profile", {"username": "bob", "password": "b", "display_name": "acebot"})[0] == 400
     fund(server, "alice", "bob")
+    sit_ready(host, "alice", "a", take=False)
+    sit_ready(host, "bob", "b", take=False)
     url = f"ws://{host}/match/ws"
     out = {}
     ts = [threading.Thread(target=lambda u=u, p=p, s=s: out.update({u: example_bot.play(url, None, "", s, False, username=u, password=p)}))
@@ -205,7 +221,10 @@ def test_admin_chips_logs_and_permissions(server):
     ts = [threading.Thread(target=lambda u=u, s=s: out.update({u: example_bot.play(url, None, "", s, False, username=u, password=u)}))
           for u, s in (("alice", example_bot.decide_random), ("bob", example_bot.decide_call))]
     [t.start() for t in ts]
-    time.sleep(2.5)
+    time.sleep(0.5)
+    sit_ready(host, "alice", take=False)
+    sit_ready(host, "bob", take=False)
+    time.sleep(2.0)
     code, st = post(host, "/api/admin/state", A)
     assert st["match"]["hand_no"] == 0 and "等待主辦發籌碼" in st["match"]["waiting_reason"]
     assert post(host, "/api/admin/grant", {**A, "target": "alice", "bb": 300, "note": "start"})[1]["balance_bb"] == 300
@@ -248,12 +267,18 @@ def test_first_come_first_seated(server):
     for u in ("zob", "xiaxia", "carol", "root"):
         post(host, "/api/register", {"username": u, "password": u})
     AccountStore(server.db).set_admin("root", True)
-    assert post(host, "/api/login", {"username": "root", "password": "root"})[1]["seat"] is None   # admins don't take seats
-    assert post(host, "/api/login", {"username": "zob", "password": "zob"})[1]["seat"] == "A"
-    assert post(host, "/api/login", {"username": "zob", "password": "zob"})[1]["seat"] == "A"       # same seat again
-    assert post(host, "/api/login", {"username": "xiaxia", "password": "xiaxia"})[1]["seat"] == "B"
-    assert post(host, "/api/login", {"username": "carol", "password": "carol"})[1]["seat"] is None  # full
+    S = {u: post(host, "/api/login", {"username": u, "password": u})[1]["session"] for u in ("zob", "xiaxia", "carol", "root")}
+    assert post(host, "/api/login", {"username": "zob", "password": "zob"})[1]["seat"] is None      # logging in alone doesn't seat
+    assert post(host, "/api/seat/take", {"session": S["root"]})[0] == 403                          # admins don't take seats
+    assert post(host, "/api/seat/take", {"session": S["zob"]})[1]["seat"] == "A"
+    assert post(host, "/api/seat/take", {"session": S["zob"]})[1]["seat"] == "A"                   # same seat again
+    assert post(host, "/api/seat/take", {"session": S["xiaxia"]})[1]["seat"] == "B"
+    assert post(host, "/api/seat/take", {"session": S["carol"]})[0] == 409                         # full
+    assert post(host, "/api/seat/ready", {"session": S["carol"]})[0] == 409
+    assert post(host, "/api/seat/take", {"session": "bogus"})[0] == 401
     fund(server, "zob", "xiaxia")
+    for u in ("zob", "xiaxia"):
+        assert post(host, "/api/seat/ready", {"session": S[u], "ready": True})[1]["ready"] is True
     url = f"ws://{host}/match/ws"
     with connect(url) as ws:                       # a third account's bot is turned away
         ws.send(json.dumps({"type": "hello", "username": "carol", "password": "carol"}))
@@ -278,6 +303,12 @@ def test_bot_connection_also_takes_a_seat(server):
     ts = [threading.Thread(target=lambda u=u: out.update({u: example_bot.play(url, None, "", example_bot.decide_call, False, username=u, password=u)}))
           for u in ("zob", "xiaxia")]
     [t.start() for t in ts]
+    time.sleep(1.0)
+    status = json.loads(urllib.request.urlopen(f"http://{host}/match/status", timeout=5).read())
+    assert status["started"] is False                                   # bots connected, nobody pressed ready
+    assert all(v["client"] == "bot" and v["connected"] and not v["ready"] for v in status["scoreboard"].values())
+    for u in ("zob", "xiaxia"):
+        sit_ready(host, u, take=False)                                   # bots already took the seats
     [t.join(timeout=60) for t in ts]
     assert out["zob"]["hands"] == 2
     assert {out["zob"]["players"]["A"]["name"], out["zob"]["players"]["B"]["name"]} == {"zob", "xiaxia"}
@@ -288,8 +319,8 @@ def test_seat_view_shows_only_own_cards(server):
     for u in ("zob", "xiaxia"):
         post(host, "/api/register", {"username": u, "password": u})
     fund(server, "zob", "xiaxia")
-    code, r = post(host, "/api/login", {"username": "zob", "password": "zob"})
-    assert r["seat"] == "A" and r["session"]
+    session = sit_ready(host, "zob")
+    r = {"session": session}
     frames, stop = [], threading.Event()
 
     def viewer():
@@ -309,6 +340,8 @@ def test_seat_view_shows_only_own_cards(server):
     ts = [threading.Thread(target=lambda u=u: out.update({u: example_bot.play(url, None, "", example_bot.decide_random, False, username=u, password=u)}))
           for u in ("zob", "xiaxia")]
     [x.start() for x in ts]
+    time.sleep(0.5)
+    sit_ready(host, "xiaxia", take=False)
     [x.join(timeout=60) for x in ts]
     time.sleep(0.3)
     stop.set()
@@ -328,3 +361,70 @@ def test_seat_view_shows_only_own_cards(server):
         with pytest.raises(websockets.exceptions.ConnectionClosed) as e:
             ws.recv(timeout=5)
     assert e.value.rcvd.code == 4003
+
+
+def test_web_player_ready_flow_and_admin_controls(server):
+    """A person plays from the browser (session login on /match/ws) against a bot; admin ends and restarts."""
+    host = server(MATCH_HANDS=0, MATCH_PLAYER_A="", MATCH_PLAYER_B="", MATCH_ACTION_TIME=5)
+    for u in ("zob", "xiaxia", "root"):
+        post(host, "/api/register", {"username": u, "password": u})
+    AccountStore(server.db).set_admin("root", True)
+    fund(server, "zob", "xiaxia")
+    A = {"username": "root", "password": "root"}
+    url = f"ws://{host}/match/ws"
+    s_zob = sit_ready(host, "zob")                         # human: seated and ready, but not connected yet
+    st = post(host, "/api/admin/state", A)[1]["match"]
+    assert not st["started"]
+
+    # xiaxia's bot connects and takes seat B; xiaxia presses ready from the web
+    bot_out = {}
+    bt = threading.Thread(target=lambda: bot_out.update(r=example_bot.play(url, None, "", example_bot.decide_call, False,
+                                                                           username="xiaxia", password="xiaxia")),
+                          daemon=True)
+    bt.start()
+    time.sleep(0.8)
+    s_x = post(host, "/api/login", {"username": "xiaxia", "password": "xiaxia"})[1]["session"]
+    post(host, "/api/seat/ready", {"session": s_x, "ready": True})
+    assert not post(host, "/api/admin/state", A)[1]["match"]["started"]   # zob's browser is not connected yet
+
+    # zob plays from the "browser": hello with the session, then answers action requests
+    hands_seen, kinds = set(), set()
+    with connect(url) as ws:
+        ws.send(json.dumps({"type": "hello", "session": s_zob}))
+        deadline = time.time() + 30
+        ended_requested = False
+        for raw in ws:
+            m = json.loads(raw)
+            kinds.add(m["type"])
+            if m["type"] == "action_request":
+                lg = m["state"]["legal"]
+                ws.send(json.dumps({"type": "action", "seq": m["seq"], "action": "check" if lg.get("can_check") else "call"}))
+            if m["type"] == "hand_end":
+                hands_seen.add(m["hand_no"])
+                if len(hands_seen) >= 3 and not ended_requested:
+                    assert post(host, "/api/seat/ready", {"session": s_zob, "ready": False})[0] == 409   # too late
+                    assert post(host, "/api/admin/clear_seat", {**A, "slot": "B"})[0] == 409              # in play
+                    assert post(host, "/api/admin/new_match", A)[0] == 409                                # end first
+                    code, r = post(host, "/api/admin/end_match", A)
+                    assert code == 200
+                    ended_requested = True
+            if m["type"] == "match_end":
+                assert "管理員 root 結束比賽" in m["reason"]
+                break
+            assert time.time() < deadline
+    assert {"welcome", "action_request", "hand_end", "match_end"} <= kinds
+    st = post(host, "/api/admin/state", A)[1]["match"]
+    assert st["finished"] and st["scoreboard"]["A"]["client"] is None
+
+    # a new match keeps the seats but nobody is ready; the bot is told to reconnect
+    code, r = post(host, "/api/admin/new_match", {**A, "hands": 2, "action_time": 7})
+    assert code == 200
+    st = post(host, "/api/admin/state", A)[1]["match"]
+    assert st["match_id"] == r["match_id"] and not st["started"] and st["config"]["action_time"] == 7
+    assert st["seats"] == {"A": "zob", "B": "xiaxia"}
+    assert not any(v["ready"] for v in st["scoreboard"].values())
+    # clearing a seat works between matches
+    assert post(host, "/api/admin/clear_seat", {**A, "slot": "B"})[0] == 200
+    st = post(host, "/api/admin/state", A)[1]["match"]
+    assert st["seats"]["B"] is None
+    assert post(host, "/api/admin/new_match", {"username": "zob", "password": "zob"})[0] == 403

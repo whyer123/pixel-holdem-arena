@@ -48,7 +48,18 @@
     <div class="panel">
       <h2>比賽</h2>
       <div id="matchInfo"></div>
-      <div class="row"><button class="blue" id="refresh">重新整理</button></div>
+      <div class="row">
+        <button class="blue" id="refresh">重新整理</button>
+        <button id="endMatch">結束比賽（這手打完）</button>
+        <button id="clearA">清空座位 A</button>
+        <button id="clearB">清空座位 B</button>
+      </div>
+      <div class="grid" style="margin-top:14px">
+        <div><label for="nHands">新一局：手數（0 = 打到有人籌碼不夠）</label><input id="nHands" type="number" min="0" step="1"></div>
+        <div><label for="nTime">新一局：每次行動秒數</label><input id="nTime" type="number" min="1" step="1"></div>
+      </div>
+      <div class="row"><button id="newMatch">開新一局</button></div>
+      <div class="msg" id="msgMatch"></div>
     </div>
 
     <div class="panel" style="margin-top:20px">
@@ -98,8 +109,11 @@
   function render(s) {
     BB = s.bb;
     const m = s.match, sb = m.scoreboard;
-    const seat = (k) => `${esc(m.seats[k] || "（空位或 token）")}：餘額 ${fmt(sb[k].bankroll)}BB，本場 <span class="${sb[k].net > 0 ? "pos" : sb[k].net < 0 ? "neg" : ""}">${sb[k].net > 0 ? "+" : ""}${fmt(sb[k].net)}BB</span>${sb[k].connected ? "" : "（未連線）"}`;
-    const st = m.finished ? `已結束：${esc(m.end_reason)}` : m.waiting_reason ? esc(m.waiting_reason) : m.started ? `進行中，第 ${m.hand_no} 手` : "等待雙方連線";
+    const conn = (p) => p.connected ? (p.client === "web" ? "網頁已連上" : "機器人已連上") : "未連線";
+    const seat = (k) => !sb[k].seated ? "空位" : `${esc(m.seats[k] || "（token）")}（${esc(sb[k].name)}）：餘額 ${fmt(sb[k].bankroll)}BB，本場 <span class="${sb[k].net > 0 ? "pos" : sb[k].net < 0 ? "neg" : ""}">${sb[k].net > 0 ? "+" : ""}${fmt(sb[k].net)}BB</span>，${conn(sb[k])}，${sb[k].ready ? "已準備" : "未準備"}`;
+    const st = m.finished ? `已結束：${esc(m.end_reason)}` : m.waiting_reason ? esc(m.waiting_reason) : m.started ? `進行中，第 ${m.hand_no} 手` : `還沒開始：${esc(m.start_blocker || "")}`;
+    if (!$("nHands").value) $("nHands").value = m.config.hands;
+    if (!$("nTime").value) $("nTime").value = m.config.action_time;
     $("matchInfo").innerHTML = `<p>${esc(m.match_id)}　${st}</p><p>座位 A ${seat("A")}</p><p>座位 B ${seat("B")}</p>` +
       `<p style="color:var(--muted)">每手 ${m.config.start_stack / BB}BB 上桌，每次行動 ${m.config.action_time} 秒，最多 ${m.config.hands || "不限"} 手</p>`;
     const sel = $("target"), keep = sel.value;
@@ -124,6 +138,16 @@
     render(s);
   };
   $("refresh").onclick = refresh;
+  async function ctl(path, extra, confirmText) {
+    if (confirmText && !confirm(confirmText)) return;
+    const r = await call(path, extra);
+    show("msgMatch", r.ok ? (r.note || "完成") : r.error, r.ok);
+    refresh();
+  }
+  $("endMatch").onclick = () => ctl("/api/admin/end_match", {}, "確定要結束這場比賽？");
+  $("clearA").onclick = () => ctl("/api/admin/clear_seat", { slot: "A" }, "確定清空座位 A？");
+  $("clearB").onclick = () => ctl("/api/admin/clear_seat", { slot: "B" }, "確定清空座位 B？");
+  $("newMatch").onclick = () => ctl("/api/admin/new_match", { hands: $("nHands").value, action_time: $("nTime").value }, "開新一局？座位上的人會留著，但要重新按準備。");
   $("grant").onclick = async () => {
     const r = await call("/api/admin/grant", { target: $("target").value, bb: $("bb").value, note: $("note").value });
     show("msg2", r.ok ? `${r.target} ${r.delta_bb > 0 ? "+" : ""}${r.delta_bb}BB，餘額 ${r.balance_bb}BB` : r.error, r.ok);

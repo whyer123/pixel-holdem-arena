@@ -30,6 +30,26 @@
   .recent .mini.r { color: var(--card-red); } .recent .mini.b { color: var(--card-black); }
   .recent .who { white-space: nowrap; display: inline-flex; gap: 4px; align-items: center; }
   .pos { color: #6ee07a; } .neg { color: #ff6b62; }
+  .hidden { display: none !important; }
+  #seatList .srow { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; border-bottom: 2px dashed #2c2350; font-size: 15px; }
+  #seatList .ok { color: #6ee07a; } #seatList .no { color: var(--muted); }
+  .seatbtns { display: flex; gap: 10px; margin-top: 12px; }
+  .sbtn { font: inherit; font-size: 15px; padding: 8px 12px; border: 0; cursor: pointer; background: var(--gold); color: #000; text-decoration: none; box-shadow: inset 0 -4px 0 rgba(0,0,0,.3); }
+  .sbtn.alt { background: #8fd3ff; }
+  .sbtn.on { background: #6ee07a; }
+  .seatmsg { min-height: 20px; margin-top: 8px; font-size: 14px; color: var(--muted); }
+  .actbar { display: flex; flex-direction: column; gap: 10px; flex: 1; }
+  .actrow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .act { font: inherit; font-size: 18px; padding: 12px 18px; border: 0; cursor: pointer; color: #fff; box-shadow: inset 0 -5px 0 rgba(0,0,0,.35); }
+  .act.fold { background: var(--red); } .act.call { background: var(--blue); } .act.raise { background: var(--orange); }
+  .act:disabled { opacity: .35; cursor: default; }
+  .amt-in { display: flex; align-items: center; gap: 6px; background: var(--bg2); padding: 6px 10px; }
+  .amt-in input { width: 90px; font: inherit; font-size: 16px; background: transparent; color: var(--ink); border: 0; }
+  .clock-in { font-family: var(--font-px); font-size: 16px; margin-left: auto; }
+  .clock-in.low { color: var(--red); }
+  #presets { display: flex; gap: 8px; flex-wrap: wrap; }
+  #presets button { font: inherit; font-size: 14px; padding: 6px 10px; border: 0; cursor: pointer; background: var(--bg2); color: var(--ink); }
+  #presets button.sel { background: var(--gold); color: #000; }
 </style>
 </head>
 <body>
@@ -78,13 +98,32 @@
 
     <div class="actions">
       <div class="result hidden" id="result"></div>
-      <div class="speed">播放速度
+      <div class="actbar hidden" id="actbar">
+        <div class="presets" id="presets"></div>
+        <div class="actrow">
+          <button class="act fold" id="aFold">棄牌</button>
+          <button class="act call" id="aCall">過牌</button>
+          <span class="amt-in"><input type="number" id="aAmt" step="0.5" min="0"><span>BB</span></span>
+          <button class="act raise" id="aRaise">加注</button>
+          <span class="clock-in" id="aClock"></span>
+        </div>
+      </div>
+      <div class="speed" id="speedBox">播放速度
         <button data-ms="1400">慢</button><button data-ms="700" class="sel">一般</button><button data-ms="250">快</button><button data-ms="0">即時</button>
       </div>
     </div>
   </section>
 
   <aside class="side">
+    <div class="panel hidden" id="seatPanel">
+      <h2>座位</h2>
+      <div id="seatList"></div>
+      <div class="seatbtns">
+        <button class="sbtn" id="readyBtn">準備</button>
+        <a class="sbtn alt" id="modeLink" href="/table?play=1">改成自己打</a>
+      </div>
+      <div class="seatmsg" id="seatMsg"></div>
+    </div>
     <div class="panel">
       <h2>本手紀錄</h2>
       <ol class="log" id="log"></ol>

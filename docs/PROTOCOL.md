@@ -42,7 +42,9 @@ python example_bot.py --url wss://xxxx.trycloudflare.com/match/ws --username 你
 {"type": "hello", "username": "你的帳號", "password": "你的密碼"}
 ```
 
-用 token 的話：`{"type": "hello", "token": "你的token", "name": "我的bot"}`。用帳號登入時，顯示的是你在帳號頁設定的「顯示名稱」（沒設就是帳號名稱）。
+用 token 的話：`{"type": "hello", "token": "你的token", "name": "我的bot"}`。
+
+**開始的條件**：兩個座位都有人、雙方都連上（機器人或網頁）、而且雙方都在牌桌頁按了「準備」。機器人連上**不會**自動準備，請在網頁上按。用帳號登入時，顯示的是你在帳號頁設定的「顯示名稱」（沒設就是帳號名稱）。
 
 **2. 行動**（只在收到 `action_request` 後送，`seq` 要照抄）
 
@@ -75,7 +77,7 @@ python example_bot.py --url wss://xxxx.trycloudflare.com/match/ws --username 你
 | `info` | 對手斷線、重連等 | `message` |
 | `match_end` | 比賽結束 | `reason`（結束原因）、`players`（雙方成績與最終額度）、`you` |
 
-驗證失敗時，伺服器會以代碼 4003 關閉連線；帳號密碼正確但座位已滿（或主辦指定了別人），代碼 4004。同一個帳號一分鐘內登入失敗 10 次會暫時鎖住一分鐘。
+關閉代碼：4003 驗證失敗；4004 座位已滿（或主辦指定了別人）；4000 同一個帳號有新的連線接手（例如你改成在網頁上自己打）；4010 主辦開了新的一局，請重新連線並在網頁按準備；4011 管理員清空了你的座位。同一個帳號一分鐘內登入失敗 10 次會暫時鎖住一分鐘。
 
 ### `state` 的內容
 

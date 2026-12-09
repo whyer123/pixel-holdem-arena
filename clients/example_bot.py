@@ -100,7 +100,11 @@ def main():
             if isinstance(e, ConnectionClosed) and e.rcvd and e.rcvd.code == 4003:
                 sys.exit("帳號密碼或 token 錯誤")
             if isinstance(e, ConnectionClosed) and e.rcvd and e.rcvd.code == 4004:
-                sys.exit("這個帳號不在這場比賽的座位裡，請主辦把你排上場")
+                sys.exit("座位已經滿了（或主辦指定了別人）")
+            if isinstance(e, ConnectionClosed) and e.rcvd and e.rcvd.code == 4011:
+                sys.exit("管理員把這個座位清空了")
+            if isinstance(e, ConnectionClosed) and e.rcvd and e.rcvd.code == 4010:
+                print("主辦開了新的一局，重新連線（記得在網頁上按準備）")
             print(f"連線中斷（{e}），3 秒後重連...")
             time.sleep(3)
 
