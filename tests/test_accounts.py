@@ -241,3 +241,43 @@ def test_admin_chips_logs_and_permissions(server):
     for h in hands:   # folded hands never show hole cards in the public file
         if h["result"]["type"] == "fold":
             assert h["hole"] == [None, None]
+
+
+def test_first_come_first_seated(server):
+    host = server(MATCH_HANDS=2, MATCH_PLAYER_A="", MATCH_PLAYER_B="")
+    for u in ("zob", "xiaxia", "carol", "root"):
+        post(host, "/api/register", {"username": u, "password": u})
+    AccountStore(server.db).set_admin("root", True)
+    assert post(host, "/api/login", {"username": "root", "password": "root"})[1]["seat"] is None   # admins don't take seats
+    assert post(host, "/api/login", {"username": "zob", "password": "zob"})[1]["seat"] == "A"
+    assert post(host, "/api/login", {"username": "zob", "password": "zob"})[1]["seat"] == "A"       # same seat again
+    assert post(host, "/api/login", {"username": "xiaxia", "password": "xiaxia"})[1]["seat"] == "B"
+    assert post(host, "/api/login", {"username": "carol", "password": "carol"})[1]["seat"] is None  # full
+    fund(server, "zob", "xiaxia")
+    url = f"ws://{host}/match/ws"
+    with connect(url) as ws:                       # a third account's bot is turned away
+        ws.send(json.dumps({"type": "hello", "username": "carol", "password": "carol"}))
+        with pytest.raises(websockets.exceptions.ConnectionClosed) as e:
+            ws.recv(timeout=5)
+    assert e.value.rcvd.code == 4004
+    out = {}
+    ts = [threading.Thread(target=lambda u=u: out.update({u: example_bot.play(url, None, "", example_bot.decide_call, False, username=u, password=u)}))
+          for u in ("zob", "xiaxia")]
+    [t.start() for t in ts]
+    [t.join(timeout=60) for t in ts]
+    assert out["zob"]["players"]["A"]["name"] == "zob" and out["zob"]["players"]["B"]["name"] == "xiaxia"
+
+
+def test_bot_connection_also_takes_a_seat(server):
+    host = server(MATCH_HANDS=2, MATCH_PLAYER_A="", MATCH_PLAYER_B="")
+    for u in ("zob", "xiaxia"):
+        post(host, "/api/register", {"username": u, "password": u})
+    fund(server, "zob", "xiaxia")
+    url = f"ws://{host}/match/ws"
+    out = {}
+    ts = [threading.Thread(target=lambda u=u: out.update({u: example_bot.play(url, None, "", example_bot.decide_call, False, username=u, password=u)}))
+          for u in ("zob", "xiaxia")]
+    [t.start() for t in ts]
+    [t.join(timeout=60) for t in ts]
+    assert out["zob"]["hands"] == 2
+    assert {out["zob"]["players"]["A"]["name"], out["zob"]["players"]["B"]["name"]} == {"zob", "xiaxia"}

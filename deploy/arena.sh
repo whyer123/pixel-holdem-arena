@@ -25,7 +25,7 @@ need_env() {
   if [ ! -f "$ENV_FILE" ]; then
     cp deploy/env.example "$ENV_FILE"
     chmod 600 "$ENV_FILE"
-    echo "已建立 $ENV_FILE，請先改好 MATCH_PLAYER_A / MATCH_PLAYER_B 再執行一次"; exit 1
+    echo "已建立 $ENV_FILE（預設先到先坐），確認設定後再執行一次"; exit 1
   fi
 }
 

@@ -32,7 +32,7 @@
 ### 用帳號比賽（建議）
 
 1. 玩家到 `http://localhost:8100/account` 註冊帳號密碼（或主辦用指令幫忙建：`.venv/bin/python -m server.accounts add alice`）。
-2. 主辦指定上場的兩個帳號，再啟動：
+2. 座位**先到先坐**：還沒入座的帳號一登入（帳號頁的「登入檢查」或機器人連線）就坐進空位，第一個人座位 A、第二個人座位 B；管理員不會佔座位。想指定的話：
 
 ```bash
 MATCH_PLAYER_A=alice MATCH_PLAYER_B=bob ./run_match.sh
@@ -63,7 +63,7 @@ MATCH_PLAYER_A=alice MATCH_PLAYER_B=bob ./run_match.sh
 | `MATCH_HANDS` | 1000 | 最多打幾手；0 = 打到有人額度補不滿 100BB |
 | `MATCH_ACTION_TIME` | 30 | 每次行動的思考時間（秒） |
 | `MATCH_PACE` | 0 | 每個動作後暫停幾秒，想讓觀戰看清楚時用 |
-| `MATCH_PLAYER_A` / `MATCH_PLAYER_B` | （無） | 上場的帳號；沒設的座位改用 token |
+| `MATCH_PLAYER_A` / `MATCH_PLAYER_B` | （無） | 指定上場的帳號；沒設的座位先到先坐（有 token 檔時改用 token） |
 | `MATCH_REGISTRATION` | open | 設成 `closed` 就關閉網頁註冊 |
 | `MATCH_ACCOUNTS_DB` | data/accounts.db | 帳號資料庫位置 |
 | `PORT` | 8100 | 埠號 |

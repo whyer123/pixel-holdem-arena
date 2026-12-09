@@ -60,7 +60,7 @@
     <pre>{"type": "hello", "username": "你的帳號", "password": "你的密碼"}</pre>
     <p>範例客戶端：</p>
     <pre id="cmd">python clients/example_bot.py --url wss://這個網址/match/ws --username 你的帳號 --password 你的密碼</pre>
-    <p>要上場比賽，還需要主辦把你的帳號排進座位。登入檢查會顯示你目前有沒有在這場比賽裡。</p>
+    <p>座位先到先坐：還沒入座的帳號登入（這頁的「登入檢查」或機器人連線）就會坐進空的座位。開賽前籌碼要有 100BB 以上，不夠就請管理員發。</p>
   </div>
 </main>
 <script>
@@ -83,7 +83,7 @@
   $("login").onclick = async () => {
     const r = await call("/api/login");
     if (!r.ok) return show(r.error, false);
-    const seat = r.seat ? `你在這場比賽的座位 ${r.seat}` : "你不在這場比賽的座位裡（要請主辦排你上場）";
+    const seat = r.seat ? `你已入座：座位 ${r.seat}` : "座位都滿了，這場比賽沒有位子";
     const shown = r.display_name && r.display_name !== r.username ? `（顯示為 ${r.display_name}）` : "";
     show(`登入成功：${r.username}${shown}。${seat}`, true);
   };

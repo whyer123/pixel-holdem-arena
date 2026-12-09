@@ -175,6 +175,27 @@ class Match:
                 return p
         return None
 
+    def claim_seat(self, username: str, display: str) -> Player | None:
+        """First come, first seated: an account that is not seated yet takes the first open seat
+        (one with neither an assigned account nor a token). Returns its seat, or None if full."""
+        p = self.find_by_username(username)
+        if p is not None:
+            return p
+        if self.accounts is None:
+            return None
+        for slot in ("A", "B"):
+            p = self.players[slot]
+            if p.username is None and p.token is None:
+                p.username, p.name = username, display
+                try:
+                    p.bankroll = p.bankroll_start = self.accounts.balance(username)
+                except AccountError:
+                    p.bankroll = p.bankroll_start = 0
+                print(f"[match {self.cfg.match_id}] {username} 入座 {slot}", flush=True)
+                self.broadcast_watch()
+                return p
+        return None
+
     def opponent(self, p: Player) -> Player:
         return self.players["B" if p.slot == "A" else "A"]
 
@@ -483,8 +504,9 @@ def match_from_env(accounts: AccountStore | None = None) -> Match:
     tok_path = Path(os.environ.get("MATCH_TOKENS", ROOT / "secrets" / "match_tokens.json"))
     tokens = load_tokens() if tok_path.exists() else None
     for s in ("A", "B"):
-        if s not in usernames and not (tokens and tokens.get(s)):
+        if s not in usernames and not (tokens and tokens.get(s)) and accounts is None:
             raise SystemExit(f"座位 {s} 沒有指定玩家：設定 MATCH_PLAYER_{s}=帳號，或提供 token 檔 {tok_path}")
+    # Seats with neither an account nor a token stay open: the first accounts to log in take them.
     return Match(MatchConfig.from_env(), tokens, Path(os.environ.get("MATCH_LOG_DIR", DATA)), usernames, accounts)
 
 
@@ -679,8 +701,11 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
         if err:
             return JSONResponse({"ok": False, "error": err}, status_code=401)
         m = get_match()
-        p = m.find_by_username(name)
         display = await asyncio.to_thread(get_accounts().display_name, name)
+        if await asyncio.to_thread(get_accounts().is_admin, name):
+            p = m.find_by_username(name)          # admins only sit if the organizer seated them explicitly
+        else:
+            p = m.claim_seat(name, display)
         return {"ok": True, "username": name, "display_name": display, "seat": p.slot if p else None,
                 "match_id": m.cfg.match_id, "started": m.started, "finished": m.finished}
 
@@ -732,11 +757,14 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
                     await asyncio.sleep(1.0)
                     await ws.close(code=4003, reason="bad credentials")
                     return
-                p = m.find_by_username(uname)
+                name = await asyncio.to_thread(get_accounts().display_name, uname)
+                if await asyncio.to_thread(get_accounts().is_admin, uname):
+                    p = m.find_by_username(uname)
+                else:
+                    p = m.claim_seat(uname, name)
                 if p is None:
                     await ws.close(code=4004, reason="not a player in this match")
                     return
-                name = await asyncio.to_thread(get_accounts().display_name, uname)
             elif isinstance(hello.get("token"), str):
                 p = m.find_player(hello["token"])
         if p is None:
