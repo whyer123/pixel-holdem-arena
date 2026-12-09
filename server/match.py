@@ -141,6 +141,11 @@ class Match:
         self.waiting_reason = ""
         tokens, usernames = tokens or {}, usernames or {}
         self.players = {s: Player(s, tokens.get(s), cfg.bankroll_bb[s] * cfg.bb, usernames.get(s)) for s in ("A", "B")}
+        for p in self.account_seats():     # account seats show their real balance from the start
+            try:
+                p.bankroll = p.bankroll_start = accounts.balance(p.username)
+            except AccountError:
+                p.bankroll = p.bankroll_start = 0
         log_dir.mkdir(parents=True, exist_ok=True)
         self.public_log = log_dir / f"match_{cfg.match_id}_public.jsonl"
         self.full_log = log_dir / f"match_{cfg.match_id}_full.jsonl"
@@ -593,6 +598,8 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
             return err
         m = get_match()
         acc = get_accounts()
+        if not m.started or m.waiting_reason:
+            await m.refresh_balances()
         return {"ok": True, "you": name, "bb": m.cfg.bb,
                 "users": await asyncio.to_thread(acc.users), "ledger": await asyncio.to_thread(acc.ledger, 50),
                 "match": {"match_id": m.cfg.match_id, "config": m.cfg.public(), "hand_no": m.hand_no,
@@ -618,6 +625,9 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
         except (TypeError, ValueError):
             return JSONResponse({"ok": False, "error": "BB 數量要是不為 0 的數字"}, status_code=400)
         m.grant(target, delta)
+        if not m.started:
+            await m.refresh_balances()
+            m.broadcast_watch()
         return {"ok": True, "target": target, "delta_bb": delta / m.cfg.bb, "balance_bb": bal / m.cfg.bb}
 
     @app.post("/api/register")
