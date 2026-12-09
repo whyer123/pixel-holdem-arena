@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PIXEL HOLD'EM · 觀戰</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/fonts/fonts.css">
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  .watch-badge { font-size: 16px; background: var(--red); color: #fff; padding: 2px 10px; margin-left: 16px; box-shadow: inset 0 -4px 0 rgba(0,0,0,.3); }
+  .stat.wide { min-width: 150px; }
+  .stat .sub { display: block; font-size: 14px; color: var(--muted); }
+  .clock { position: absolute; left: calc(100% + 12px); top: 8px; white-space: nowrap; font-family: var(--font-px); font-size: 16px; background: rgba(0,0,0,.6); padding: 6px 10px; visibility: hidden; }
+  .clock.on { visibility: visible; }
+  .clock.low { color: var(--red); }
+  .tl { font-size: 14px; color: var(--muted); margin-left: 8px; white-space: nowrap; }
+  .banner { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: rgba(10,6,20,.82); font-size: 20px; text-align: center; z-index: 5; }
+  .banner.hidden { display: none; }
+  .banner .big { font-family: var(--font-px); font-size: 24px; color: var(--gold); line-height: 1.5; }
+  .recent { list-style: none; padding: 0; margin: 0; font-size: 15px; line-height: 1.7; max-height: 320px; overflow-y: auto; }
+  .recent li { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; border-bottom: 2px dashed #2c2350; padding: 4px 0; }
+  .recent .no { color: var(--muted); width: 48px; flex: none; }
+  .recent .pos { color: #6ee07a; } .recent .neg { color: #ff6b62; }
+  .speed { display: flex; gap: 8px; align-items: center; font-size: 15px; color: var(--muted); }
+  .speed button { font: inherit; background: var(--bg2); color: var(--ink); border: 0; padding: 4px 10px; cursor: pointer; }
+  .speed button.sel { background: var(--gold); color: #000; }
+  .recent .mini { display: inline-flex; align-items: center; gap: 2px; font-family: var(--font-px); font-size: 8px; line-height: 1; padding: 4px; background: var(--card); margin-right: 2px; -webkit-font-smoothing: none; }
+  .recent .mini svg { width: 10px; height: 10px; display: block; shape-rendering: crispEdges; fill: currentColor; }
+  .recent .mini.r { color: var(--card-red); } .recent .mini.b { color: var(--card-black); }
+  .recent .who { white-space: nowrap; display: inline-flex; gap: 4px; align-items: center; }
+  .pos { color: #6ee07a; } .neg { color: #ff6b62; }
+</style>
+</head>
+<body>
+<div class="crt"></div>
+
+<header class="topbar">
+  <div class="logo">PIXEL<span>HOLD'EM</span></div>
+  <span class="watch-badge">觀戰中</span>
+  <div class="stats">
+    <div class="stat"><label>手數</label><b id="handNo">0</b></div>
+    <div class="stat wide"><label id="lblA">A</label><b id="brA">-</b><span class="sub" id="netA"></span></div>
+    <div class="stat wide"><label id="lblB">B</label><b id="brB">-</b><span class="sub" id="netB"></span></div>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="table-wrap">
+    <div class="table" id="table">
+      <div class="seat seat-top" id="seat1">
+        <div class="plate-wrap">
+          <div class="nameplate"><span class="avatar bot b1"></span><span class="pname" id="name1">B</span><span class="pstack" id="stack1">100</span><span class="dealer" id="dealer1">D</span></div>
+          <div class="bubble" id="bub1"></div>
+          <div class="clock" id="clock1"></div>
+        </div>
+        <div class="hole-wrap"><div class="hole" id="hole1"></div><div class="handtag" id="tag1"></div></div>
+      </div>
+      <div class="bet bet-top" id="bet1"></div>
+
+      <div class="center">
+        <div class="pot" id="pot">底池 0</div>
+        <div class="board" id="board"></div>
+      </div>
+
+      <div class="bet bet-bottom" id="bet0"></div>
+      <div class="seat seat-bottom" id="seat0">
+        <div class="hole-wrap"><div class="hole" id="hole0"></div><div class="handtag" id="tag0"></div></div>
+        <div class="plate-wrap">
+          <div class="nameplate"><span class="avatar bot b0"></span><span class="pname" id="name0">A</span><span class="pstack" id="stack0">100</span><span class="dealer" id="dealer0">D</span></div>
+          <div class="bubble" id="bub0"></div>
+          <div class="clock" id="clock0"></div>
+        </div>
+      </div>
+
+      <div class="banner" id="banner"><div class="big" id="bannerBig">WAITING</div><div id="bannerSub">等待雙方機器人連線</div></div>
+    </div>
+
+    <div class="actions">
+      <div class="result hidden" id="result"></div>
+      <div class="speed">播放速度
+        <button data-ms="1400">慢</button><button data-ms="700" class="sel">一般</button><button data-ms="250">快</button><button data-ms="0">即時</button>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <div class="panel">
+      <h2>本手紀錄</h2>
+      <ol class="log" id="log"></ol>
+    </div>
+    <div class="panel">
+      <h2>最近幾手</h2>
+      <ul class="recent" id="recent"></ul>
+    </div>
+    <div class="panel">
+      <h2>觀戰說明</h2>
+      <p>只顯示公開資訊：底牌要等攤牌才會翻開，棄牌的手牌不會顯示。觀戰者無法操作牌局。</p>
+    </div>
+  </aside>
+</main>
+
+<div class="offline hidden" id="offline">連線中斷<br><small>重新整理頁面再試一次</small></div>
+
+<script src="/static/watch.js"></script>
+</body>
+</html>
