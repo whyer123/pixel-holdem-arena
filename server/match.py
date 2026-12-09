@@ -80,6 +80,10 @@ class MatchConfig:
                 "protocol_version": PROTOCOL_VERSION}
 
 
+class HandAborted(Exception):
+    """The organizer ended the match in the middle of a hand: the hand is void."""
+
+
 class Player:
     """A match slot ("A" or "B"). The connection may come and go; the slot persists."""
 
@@ -175,6 +179,7 @@ class Match:
         self.recent: list[dict] = []          # public results of the last hands, for spectators
         self.current: dict | None = None      # latest public table snapshot
         self.stop_requested = ""
+        self.voided_hand = 0
 
     # ---------- connections ----------
     def find_player(self, token: str) -> Player | None:
@@ -349,12 +354,20 @@ class Match:
             i = 0
             while not (reason := self.stop_reason()):
                 seats = self.seating(i)
-                for p in seats:
-                    await p.connected.wait()
+                if not all([await self.wait_connected(p) for p in seats]):
+                    continue                       # stop requested while waiting: loop ends with that reason
                 self.hand_no = i + 1
                 h = Hand([cfg.stack, cfg.stack], button=0, sb=cfg.bb // 2, bb=cfg.bb,
                          names=(seats[0].name, seats[1].name))
-                await self.play_hand(h, seats)
+                try:
+                    await self.play_hand(h, seats)
+                except HandAborted:
+                    # nothing was settled yet: no chips move and the hand is not written to the logs
+                    self.voided_hand = self.hand_no
+                    self.hand_no -= 1
+                    for p in self.players.values():
+                        await p.send({"type": "info", "message": f"第 {self.voided_hand} 手作廢（比賽被管理員結束）"})
+                    continue
                 self.record(h, seats)
                 i += 1
                 if self.hand_no % 100 == 0:
@@ -376,6 +389,17 @@ class Match:
             print(f"[match {cfg.match_id}] crashed: {e!r}", flush=True)
             raise
 
+    async def wait_connected(self, p: Player) -> bool:
+        """Wait for `p` to be connected. False if the organizer ends the match meanwhile."""
+        while not p.connected.is_set():
+            if self.stop_requested:
+                return False
+            try:
+                await asyncio.wait_for(p.connected.wait(), timeout=0.25)
+            except asyncio.TimeoutError:
+                pass
+        return True
+
     def account_seats(self) -> list[Player]:
         return [p for p in self.players.values() if p.username and self.accounts is not None]
 
@@ -391,7 +415,7 @@ class Match:
         """Before the first hand: account seats sit with their real balances. If someone cannot
         cover 100bb yet, wait for an admin to grant chips instead of ending the match."""
         cfg = self.cfg
-        while True:
+        while not self.stop_requested:
             await self.refresh_balances()
             short = [p for p in self.players.values() if p.bankroll < cfg.stack]
             if not short:
@@ -456,7 +480,8 @@ class Match:
         while True:  # loops again after a reconnect, with the clock paused meanwhile
             if p.time_left <= 0:
                 return await self._auto(h, seat, p, None)
-            await p.connected.wait()
+            if not await self.wait_connected(p):
+                raise HandAborted
             self.seq += 1
             seq = self.seq
             started = time.monotonic()
@@ -468,6 +493,8 @@ class Match:
             result = None
             while True:
                 remaining = budget - (time.monotonic() - started)
+                if self.stop_requested:
+                    raise HandAborted
                 if remaining <= 0:
                     break
                 if not p.connected.is_set():
@@ -779,7 +806,8 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
         if not m.started or m.finished:
             return JSONResponse({"ok": False, "error": "沒有進行中的比賽"}, status_code=409)
         m.stop_requested = f"管理員 {name} 結束比賽"
-        return {"ok": True, "note": "這一手打完就結束"}
+        m.broadcast_watch()
+        return {"ok": True, "note": "比賽立即結束；正在打的那一手作廢，籌碼不移動"}
 
     @app.post("/api/admin/clear_seat")
     async def admin_clear_seat(request: Request):

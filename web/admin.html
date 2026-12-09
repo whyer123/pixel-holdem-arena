@@ -50,7 +50,7 @@
       <div id="matchInfo"></div>
       <div class="row">
         <button class="blue" id="refresh">重新整理</button>
-        <button id="endMatch">結束比賽（這手打完）</button>
+        <button id="endMatch">結束比賽（立即）</button>
         <button id="clearA">清空座位 A</button>
         <button id="clearB">清空座位 B</button>
       </div>
@@ -144,7 +144,7 @@
     show("msgMatch", r.ok ? (r.note || "完成") : r.error, r.ok);
     refresh();
   }
-  $("endMatch").onclick = () => ctl("/api/admin/end_match", {}, "確定要結束這場比賽？");
+  $("endMatch").onclick = () => ctl("/api/admin/end_match", {}, "確定要立即結束這場比賽？正在打的那一手會作廢，籌碼不移動。");
   $("clearA").onclick = () => ctl("/api/admin/clear_seat", { slot: "A" }, "確定清空座位 A？");
   $("clearB").onclick = () => ctl("/api/admin/clear_seat", { slot: "B" }, "確定清空座位 B？");
   $("newMatch").onclick = () => ctl("/api/admin/new_match", { hands: $("nHands").value, action_time: $("nTime").value }, "開新一局？座位上的人會留著，但要重新按準備。");

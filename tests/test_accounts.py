@@ -428,3 +428,58 @@ def test_web_player_ready_flow_and_admin_controls(server):
     st = post(host, "/api/admin/state", A)[1]["match"]
     assert st["seats"]["B"] is None
     assert post(host, "/api/admin/new_match", {"username": "zob", "password": "zob"})[0] == 403
+
+
+def test_admin_can_end_a_match_stuck_on_a_disconnected_bot(server):
+    host = server(MATCH_HANDS=0, MATCH_PLAYER_A="", MATCH_PLAYER_B="")
+    for u in ("zob", "xiaxia", "root"):
+        post(host, "/api/register", {"username": u, "password": u})
+    AccountStore(server.db).set_admin("root", True)
+    fund(server, "zob", "xiaxia", bb=3000)
+    A = {"username": "root", "password": "root"}
+    url = f"ws://{host}/match/ws"
+    res = {}
+    steady = threading.Thread(target=lambda: res.update(x=example_bot.play(url, None, "", example_bot.decide_call, False,
+                                                                           username="xiaxia", password="xiaxia")), daemon=True)
+    steady.start()
+
+    def quitter():   # plays 3 hands, then the "bot is stopped" in the middle of hand 4
+        with connect(url) as ws:
+            ws.send(json.dumps({"type": "hello", "username": "zob", "password": "zob"}))
+            ended = 0
+            for raw in ws:
+                m = json.loads(raw)
+                if m["type"] == "hand_end":
+                    ended = m["hand_no"]
+                if m["type"] == "action_request":
+                    if ended >= 3:
+                        return                      # disconnect while it is our turn
+                    lg = m["state"]["legal"]
+                    ws.send(json.dumps({"type": "action", "seq": m["seq"], "action": "check" if lg.get("can_check") else "call"}))
+
+    q = threading.Thread(target=quitter, daemon=True)
+    q.start()
+    time.sleep(0.6)
+    sit_ready(host, "zob", take=False)
+    sit_ready(host, "xiaxia", take=False)
+    q.join(timeout=30)
+    time.sleep(1.0)
+    st = post(host, "/api/admin/state", A)[1]["match"]
+    assert st["started"] and not st["finished"] and st["hand_no"] == 4          # stuck on hand 4
+    code, r = post(host, "/api/admin/end_match", A)
+    assert code == 200
+    steady.join(timeout=10)
+    assert res["x"] is not None and "結束比賽" in res["x"]["reason"]          # the connected bot got match_end
+    st = post(host, "/api/admin/state", A)[1]["match"]
+    assert st["finished"] and st["hand_no"] == 3                                  # hand 4 is void
+    hands, summary = [], []
+    for line in (server.logs / [f for f in os.listdir(server.logs) if f.endswith("_public.jsonl")][0]).read_text().splitlines():
+        d = json.loads(line)
+        (hands if d["type"] == "hand" else summary).append(d)
+    assert [h["hand_no"] for h in hands] == [1, 2, 3] and summary
+    store = AccountStore(server.db)
+    zob_net = sum(h["result"]["net"][h["names"].index("zob")] for h in hands)
+    assert store.balance("zob") == 300000 + zob_net and store.balance("xiaxia") == 300000 - zob_net
+    # now the seats can be cleared
+    assert post(host, "/api/admin/clear_seat", {**A, "slot": "A"})[0] == 200
+    assert post(host, "/api/admin/clear_seat", {**A, "slot": "B"})[0] == 200
