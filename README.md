@@ -44,7 +44,9 @@ MATCH_PLAYER_A=alice MATCH_PLAYER_B=bob ./run_match.sh
 .venv/bin/python clients/example_bot.py --url ws://localhost:8100/match/ws --username bob --password <密碼> --strategy call
 ```
 
-帳號管理（主辦）：`python -m server.accounts add|passwd|delete|list`。帳號存在 `data/accounts.db`。
+玩家可以在帳號頁自己改「顯示名稱」（觀戰頁、比分、牌譜上看到的名字），上場座位仍然用帳號名稱指定。
+
+帳號管理（主辦）：`python -m server.accounts add|passwd|delete|list|name`。帳號存在 `data/accounts.db`。
 
 ### 用 token 比賽
 

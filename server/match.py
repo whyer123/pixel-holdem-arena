@@ -493,6 +493,28 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
         reg_limit.failed(key)  # counts every registration
         return {"ok": True, "username": name}
 
+    @app.post("/api/profile")
+    async def profile(request: Request):
+        """Change your display name (shown on the spectator page, the scoreboard and hand histories)."""
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "格式錯誤"}, status_code=400)
+        name, err = await check_login(body.get("username"), body.get("password"), client_key(request))
+        if err:
+            return JSONResponse({"ok": False, "error": err}, status_code=401)
+        try:
+            display = await asyncio.to_thread(get_accounts().set_display, name, body.get("display_name"))
+        except AccountError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+        m = get_match()
+        p = m.find_by_username(name)
+        if p is not None and not m.started:
+            p.name = display
+            m.broadcast_watch()
+        return {"ok": True, "username": name, "display_name": display,
+                "note": "比賽進行中，下次連線時生效" if p is not None and m.started else ""}
+
     @app.post("/api/login")
     async def login(request: Request):
         try:
@@ -504,7 +526,8 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
             return JSONResponse({"ok": False, "error": err}, status_code=401)
         m = get_match()
         p = m.find_by_username(name)
-        return {"ok": True, "username": name, "seat": p.slot if p else None,
+        display = await asyncio.to_thread(get_accounts().display_name, name)
+        return {"ok": True, "username": name, "display_name": display, "seat": p.slot if p else None,
                 "match_id": m.cfg.match_id, "started": m.started, "finished": m.finished}
 
     @app.get("/")
@@ -559,7 +582,7 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
                 if p is None:
                     await ws.close(code=4004, reason="not a player in this match")
                     return
-                name = uname
+                name = await asyncio.to_thread(get_accounts().display_name, uname)
             elif isinstance(hello.get("token"), str):
                 p = m.find_player(hello["token"])
         if p is None:

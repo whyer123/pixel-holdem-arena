@@ -141,3 +141,36 @@ def test_registration_can_be_closed(server):
     host = server(MATCH_HANDS=2, MATCH_REGISTRATION="closed")
     code, r = post(host, "/api/register", {"username": "x", "password": "y"})
     assert code == 403
+
+
+def test_display_names(tmp_path):
+    st = AccountStore(tmp_path / "a.db")
+    st.create("alice", "a")
+    st.create("bob", "b")
+    assert st.display_name("alice") == "alice"
+    assert st.set_display("alice", "  夏夏 ") == "夏夏"
+    assert st.display_name("ALICE") == "夏夏"
+    with pytest.raises(AccountError):
+        st.set_display("bob", "夏夏")            # taken by alice's display name
+    with pytest.raises(AccountError):
+        st.set_display("bob", "Alice")           # can't impersonate another username
+    with pytest.raises(AccountError):
+        st.create("夏夏", "x")                    # new usernames can't take a display name either
+    st.set_display("alice", "alice")             # back to your own username is fine
+
+
+def test_profile_api_and_name_in_match(server):
+    host = server(MATCH_HANDS=2)
+    post(host, "/api/register", {"username": "alice", "password": "a"})
+    post(host, "/api/register", {"username": "bob", "password": "b"})
+    code, r = post(host, "/api/profile", {"username": "alice", "password": "a", "display_name": "AceBot"})
+    assert code == 200 and r["display_name"] == "AceBot"
+    assert post(host, "/api/profile", {"username": "bob", "password": "x", "display_name": "z"})[0] == 401
+    assert post(host, "/api/profile", {"username": "bob", "password": "b", "display_name": "acebot"})[0] == 400
+    url = f"ws://{host}/match/ws"
+    out = {}
+    ts = [threading.Thread(target=lambda u=u, p=p, s=s: out.update({u: example_bot.play(url, None, "", s, False, username=u, password=p)}))
+          for u, p, s in (("alice", "a", example_bot.decide_call), ("bob", "b", example_bot.decide_call))]
+    [t.start() for t in ts]
+    [t.join(timeout=60) for t in ts]
+    assert out["bob"]["players"]["A"]["name"] == "AceBot" and out["bob"]["players"]["B"]["name"] == "bob"

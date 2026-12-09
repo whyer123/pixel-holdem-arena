@@ -7,6 +7,7 @@ Organizer commands:
     python -m server.accounts add <username> [password]     # prompts if password omitted
     python -m server.accounts passwd <username> [password]
     python -m server.accounts delete <username>
+    python -m server.accounts name <username> <顯示名稱>      # 改顯示名稱
     python -m server.accounts list
 Database path: $MATCH_ACCOUNTS_DB or data/accounts.db
 """
@@ -48,6 +49,9 @@ class AccountStore:
             db.execute("""CREATE TABLE IF NOT EXISTS users (
                 username TEXT PRIMARY KEY COLLATE NOCASE,
                 salt BLOB NOT NULL, hash BLOB NOT NULL, created REAL NOT NULL)""")
+            cols = {r[1] for r in db.execute("PRAGMA table_info(users)")}
+            if "display" not in cols:
+                db.execute("ALTER TABLE users ADD COLUMN display TEXT COLLATE NOCASE")
         try:
             os.chmod(self.path, 0o600)
         except OSError:
@@ -73,12 +77,49 @@ class AccountStore:
     def create(self, username: str, password: str) -> str:
         username, password = self.check(username, password)
         salt = secrets.token_bytes(16)
+        if self._display_taken(username, None):
+            raise AccountError("這個名稱已經有人用了")
         try:
             with self._db() as db:
-                db.execute("INSERT INTO users VALUES (?, ?, ?, ?)", (username, salt, _hash(password, salt), time.time()))
+                db.execute("INSERT INTO users (username, salt, hash, created) VALUES (?, ?, ?, ?)",
+                           (username, salt, _hash(password, salt), time.time()))
         except sqlite3.IntegrityError:
             raise AccountError("這個帳號已經有人用了") from None
         return username
+
+    @staticmethod
+    def check_display(display: str) -> str:
+        if not isinstance(display, str):
+            raise AccountError("名稱要是文字")
+        display = display.strip()
+        if not display or len(display) > MAX_USERNAME:
+            raise AccountError(f"名稱長度要在 1 到 {MAX_USERNAME} 個字之間")
+        if any(ord(c) < 32 for c in display):
+            raise AccountError("名稱不能有控制字元")
+        return display
+
+    def _display_taken(self, display: str, owner: str | None) -> bool:
+        """A display name may not equal another account's username or display name."""
+        with self._db() as db:
+            rows = db.execute("SELECT username FROM users WHERE (username=? OR display=?)", (display, display)).fetchall()
+        return any(owner is None or r[0].lower() != owner.lower() for r in rows)
+
+    def set_display(self, username: str, display: str) -> str:
+        display = self.check_display(display)
+        if self._display_taken(display, username):
+            raise AccountError("這個名稱已經有人用了")
+        with self._db() as db:
+            cur = db.execute("UPDATE users SET display=? WHERE username=?", (display, username.strip()))
+        if cur.rowcount == 0:
+            raise AccountError("沒有這個帳號")
+        return display
+
+    def display_name(self, username: str) -> str:
+        with self._db() as db:
+            row = db.execute("SELECT username, display FROM users WHERE username=?", (username.strip(),)).fetchone()
+        if row is None:
+            return username
+        return row[1] or row[0]
 
     def set_password(self, username: str, password: str) -> None:
         username, password = self.check(username, password)
@@ -135,7 +176,7 @@ class LoginLimiter:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 1 or argv[0] not in ("add", "passwd", "delete", "list"):
+    if len(argv) < 1 or argv[0] not in ("add", "passwd", "delete", "list", "name"):
         print(__doc__)
         return 1
     store = AccountStore()
@@ -143,7 +184,9 @@ def main(argv: list[str]) -> int:
     try:
         if cmd == "list":
             for name, created in store.list():
-                print(f"{name}\t{time.strftime('%Y-%m-%d %H:%M', time.localtime(created))}")
+                shown = store.display_name(name)
+                extra = f"\t（顯示為 {shown}）" if shown != name else ""
+                print(f"{name}\t{time.strftime('%Y-%m-%d %H:%M', time.localtime(created))}{extra}")
             return 0
         if len(argv) < 2:
             print("需要帳號名稱")
@@ -152,6 +195,12 @@ def main(argv: list[str]) -> int:
         if cmd == "delete":
             store.delete(name)
             print(f"已刪除 {name}")
+            return 0
+        if cmd == "name":
+            if len(argv) < 3:
+                print("需要新的顯示名稱")
+                return 1
+            print(f"{name} 現在顯示為 {store.set_display(name, argv[2])}")
             return 0
         pw = argv[2] if len(argv) > 2 else getpass.getpass("密碼：")
         if cmd == "add":

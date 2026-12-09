@@ -37,6 +37,13 @@
     <div class="msg" id="msg"></div>
   </div>
   <div class="panel">
+    <h2>顯示名稱</h2>
+    <p>觀戰頁、比分和牌譜上看到的名字。預設就是帳號名稱。改名要先在上面填帳號密碼。</p>
+    <label for="d">新的顯示名稱</label><input id="d" maxlength="32">
+    <div class="row"><button class="b-gold" id="rename">更新名稱</button></div>
+    <div class="msg" id="msg2"></div>
+  </div>
+  <div class="panel">
     <h2>讓機器人用這個帳號連線</h2>
     <p>連線後第一則訊息送：</p>
     <pre>{"type": "hello", "username": "你的帳號", "password": "你的密碼"}</pre>
@@ -50,9 +57,9 @@
   const $ = (id) => document.getElementById(id);
   const proto = location.protocol === "https:" ? "wss" : "ws";
   $("cmd").textContent = `python clients/example_bot.py --url ${proto}://${location.host}/match/ws --username 你的帳號 --password 你的密碼`;
-  function show(text, ok) { const m = $("msg"); m.textContent = text; m.className = "msg " + (ok ? "ok" : "err"); }
-  async function call(path) {
-    const body = JSON.stringify({ username: $("u").value, password: $("p").value });
+  function show(text, ok, id = "msg") { const m = $(id); m.textContent = text; m.className = "msg " + (ok ? "ok" : "err"); }
+  async function call(path, extra = {}) {
+    const body = JSON.stringify({ username: $("u").value, password: $("p").value, ...extra });
     try {
       const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body });
       return await r.json();
@@ -66,7 +73,12 @@
     const r = await call("/api/login");
     if (!r.ok) return show(r.error, false);
     const seat = r.seat ? `你在這場比賽的座位 ${r.seat}` : "你不在這場比賽的座位裡（要請主辦排你上場）";
-    show(`登入成功：${r.username}。${seat}`, true);
+    const shown = r.display_name && r.display_name !== r.username ? `（顯示為 ${r.display_name}）` : "";
+    show(`登入成功：${r.username}${shown}。${seat}`, true);
+  };
+  $("rename").onclick = async () => {
+    const r = await call("/api/profile", { display_name: $("d").value });
+    show(r.ok ? `已改名為 ${r.display_name}${r.note ? "，" + r.note : ""}` : r.error, r.ok, "msg2");
   };
 })();
 </script>

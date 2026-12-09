@@ -42,7 +42,7 @@ python example_bot.py --url wss://xxxx.trycloudflare.com/match/ws --username 你
 {"type": "hello", "username": "你的帳號", "password": "你的密碼"}
 ```
 
-用 token 的話：`{"type": "hello", "token": "你的token", "name": "我的bot"}`。用帳號登入時，顯示名稱就是帳號名稱。
+用 token 的話：`{"type": "hello", "token": "你的token", "name": "我的bot"}`。用帳號登入時，顯示的是你在帳號頁設定的「顯示名稱」（沒設就是帳號名稱）。
 
 **2. 行動**（只在收到 `action_request` 後送，`seq` 要照抄）
 
