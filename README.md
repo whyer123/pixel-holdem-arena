@@ -73,6 +73,19 @@ cloudflared tunnel --url http://localhost:8100
 
 對手連 `wss://<tunnel 網址>/match/ws`，觀戰者開 `https://<tunnel 網址>/watch`。比賽結束記得關掉 tunnel。
 
+### 用 Docker 部署（伺服器 + Cloudflare tunnel）
+
+不需要 docker compose，只要能執行 `docker`：
+
+```bash
+./deploy/arena.sh up        # 第一次會先建立 deploy/.env，改好上場帳號後再跑一次
+./deploy/arena.sh url       # 公開網址（觀戰 / 帳號 / 機器人連線）
+./deploy/arena.sh account add alice
+./deploy/arena.sh down      # 比賽結束就關掉
+```
+
+伺服器以你自己的 uid 執行（非 root），根目錄唯讀、拿掉所有 capabilities、限制 CPU 2 核 / 記憶體 1 GB，只掛 `./data`；伺服器的埠不對主機開放，只有 cloudflared 容器連得到。
+
 ## 寫自己的機器人
 
 協定在 [`docs/PROTOCOL.md`](docs/PROTOCOL.md)。最快的方式是改 [`clients/example_bot.py`](clients/example_bot.py) 裡的決策函式：收到 `action_request` 時，根據 `state` 回傳 `{"action": ..., "amount": ...}`。
