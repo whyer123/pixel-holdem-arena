@@ -44,4 +44,4 @@ echo "  觀戰 → http://localhost:${PORT}/watch    狀態 → http://localhost
 echo "  額度 ${MATCH_BANKROLL_A_BB:-${MATCH_BANKROLL_BB:-1000}}BB / ${MATCH_BANKROLL_B_BB:-${MATCH_BANKROLL_BB:-1000}}BB，手數上限 ${MATCH_HANDS:-1000}，每手 ${MATCH_HAND_TIME:-30} 秒"
 echo "  牌譜：data/match_<id>_public.jsonl（給玩家）、data/match_<id>_full.jsonl（完整，除錯用）。按 Ctrl+C 停止"
 echo ""
-exec .venv/bin/uvicorn server.match:app --host 127.0.0.1 --port "${PORT}" --ws-max-size 65536
+exec .venv/bin/python -m uvicorn server.match:app --host 127.0.0.1 --port "${PORT}" --ws-max-size 65536
