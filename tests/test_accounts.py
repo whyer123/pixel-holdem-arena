@@ -281,3 +281,50 @@ def test_bot_connection_also_takes_a_seat(server):
     [t.join(timeout=60) for t in ts]
     assert out["zob"]["hands"] == 2
     assert {out["zob"]["players"]["A"]["name"], out["zob"]["players"]["B"]["name"]} == {"zob", "xiaxia"}
+
+
+def test_seat_view_shows_only_own_cards(server):
+    host = server(MATCH_HANDS=6, MATCH_PLAYER_A="", MATCH_PLAYER_B="", MATCH_PACE=0.05)
+    for u in ("zob", "xiaxia"):
+        post(host, "/api/register", {"username": u, "password": u})
+    fund(server, "zob", "xiaxia")
+    code, r = post(host, "/api/login", {"username": "zob", "password": "zob"})
+    assert r["seat"] == "A" and r["session"]
+    frames, stop = [], threading.Event()
+
+    def viewer():
+        with connect(f"ws://{host}/match/seat") as ws:
+            ws.send(json.dumps({"type": "hello", "session": r["session"]}))
+            while not stop.is_set():
+                try:
+                    frames.append(json.loads(ws.recv(timeout=0.5)))
+                except TimeoutError:
+                    pass
+
+    t = threading.Thread(target=viewer)
+    t.start()
+    time.sleep(0.3)
+    url = f"ws://{host}/match/ws"
+    out = {}
+    ts = [threading.Thread(target=lambda u=u: out.update({u: example_bot.play(url, None, "", example_bot.decide_random, False, username=u, password=u)}))
+          for u in ("zob", "xiaxia")]
+    [x.start() for x in ts]
+    [x.join(timeout=60) for x in ts]
+    time.sleep(0.3)
+    stop.set()
+    t.join(timeout=5)
+    tables = [f["table"] for f in frames if f.get("table")]
+    assert tables and all(f["you"] == "A" for f in frames)
+    for tb in tables:
+        me = tb["seats"].index("A")
+        st = tb["state"]
+        assert st["players"][me]["hole"] and len(st["players"][me]["hole"]) == 2        # my cards
+        if not (st["finished"] and st["result"]["type"] == "showdown"):
+            assert st["players"][1 - me]["hole"] is None                                  # never theirs
+        assert st["legal"] == {} or st["to_act"] == me                                     # read-only view
+    # bad session is rejected
+    with connect(f"ws://{host}/match/seat") as ws:
+        ws.send(json.dumps({"type": "hello", "session": "nope"}))
+        with pytest.raises(websockets.exceptions.ConnectionClosed) as e:
+            ws.recv(timeout=5)
+    assert e.value.rcvd.code == 4003

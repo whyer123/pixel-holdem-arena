@@ -25,6 +25,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -163,6 +164,8 @@ class Match:
         self.task: asyncio.Task | None = None
         self.seq = 0
         self.watchers: set[Watcher] = set()
+        self.seat_watchers: dict[str, set[Watcher]] = {"A": set(), "B": set()}   # players watching from their own seat
+        self.current_by_slot: dict[str, dict] = {}
         self.recent: list[dict] = []          # public results of the last hands, for spectators
         self.current: dict | None = None      # latest public table snapshot
 
@@ -253,15 +256,26 @@ class Match:
                 "recent": self.recent}
 
     def broadcast_watch(self) -> None:
-        if not self.watchers:
+        if not self.watchers and not any(self.seat_watchers.values()):
             return
         msg = self.watch_state()
         for w in list(self.watchers):
             w.push(msg)
+        for slot, ws in self.seat_watchers.items():
+            if ws:
+                personal = {**msg, "table": self.current_by_slot.get(slot) or self.current, "you": slot}
+                for w in list(ws):
+                    w.push(personal)
+
+    def seat_state(self, slot: str) -> dict:
+        return {**self.watch_state(), "table": self.current_by_slot.get(slot) or self.current, "you": slot}
 
     def snapshot(self, h: Hand, seats: tuple[Player, Player], acting: bool = False) -> None:
-        self.current = {"hand_no": self.hand_no, "seats": [p.slot for p in seats], "state": h.view(-1),
-                        "time_left": [round(p.time_left, 1) for p in seats], "clock_running": acting}
+        base = {"hand_no": self.hand_no, "seats": [p.slot for p in seats],
+                "time_left": [round(p.time_left, 1) for p in seats], "clock_running": acting}
+        self.current = {**base, "state": h.view(-1)}
+        # each seated player also gets a view from their own seat (their hole cards, never the opponent's)
+        self.current_by_slot = {p.slot: {**base, "state": h.view(i)} for i, p in enumerate(seats)}
         self.broadcast_watch()
 
     # ---------- the match ----------
@@ -526,6 +540,8 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
     app.mount("/static", StaticFiles(directory=WEB), name="static")
     state: dict = {"match": match, "accounts": accounts}
     login_limit = LoginLimiter(limit=10, window=60)       # per username
+    sessions: dict[str, tuple[str, float]] = {}            # browser session token -> (username, expiry)
+    SESSION_TTL = 12 * 3600
     ip_limit = LoginLimiter(limit=30, window=60)          # per client, failed logins
     reg_limit = LoginLimiter(limit=20, window=3600)       # per client, registrations
 
@@ -710,11 +726,18 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
             p = m.find_by_username(name)          # admins only sit if the organizer seated them explicitly
         else:
             p = m.claim_seat(name, display)
+        now = time.time()
+        for k in [k for k, (_, exp) in sessions.items() if exp < now]:
+            sessions.pop(k, None)
+        token = secrets.token_urlsafe(24)
+        sessions[token] = (name, now + SESSION_TTL)
         return {"ok": True, "username": name, "display_name": display, "seat": p.slot if p else None,
+                "session": token,
                 "match_id": m.cfg.match_id, "started": m.started, "finished": m.finished}
 
     @app.get("/")
     @app.get("/watch")
+    @app.get("/table")
     def watch_page():
         return FileResponse(WEB / "watch.html")
 
@@ -742,6 +765,38 @@ def create_app(match: Match | None = None, accounts: AccountStore | None = None)
             pass
         finally:
             m.watchers.discard(w)
+            w.task.cancel()
+
+    @app.websocket("/match/seat")
+    async def seat_endpoint(ws: WebSocket):
+        """A logged-in player's own view of the table: their hole cards, nothing they can do."""
+        m = get_match()
+        await ws.accept()
+        try:
+            hello = await asyncio.wait_for(ws.receive_json(), timeout=HELLO_TIMEOUT)
+            entry = sessions.get(hello.get("session")) if isinstance(hello, dict) and isinstance(hello.get("session"), str) else None
+        except Exception:
+            entry = None
+        if entry is None or entry[1] < time.time():
+            await ws.close(code=4003, reason="please log in again")
+            return
+        p = m.find_by_username(entry[0])
+        if p is None:
+            await ws.close(code=4004, reason="not seated")
+            return
+        if sum(len(s) for s in m.seat_watchers.values()) >= MAX_WATCHERS:
+            await ws.close(code=4029, reason="too many viewers")
+            return
+        w = Watcher(ws)
+        m.seat_watchers[p.slot].add(w)
+        w.push(m.seat_state(p.slot))
+        try:
+            while True:  # read-only: anything sent is ignored
+                await ws.receive_text()
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            m.seat_watchers[p.slot].discard(w)
             w.task.cancel()
 
     @app.websocket("/match/ws")

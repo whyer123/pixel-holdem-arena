@@ -36,6 +36,12 @@
   const miniCard = (c) => `<span class="mini ${isRed(c) ? "r" : "b"}">${RANK_TXT[c[0]] || c[0]}${suitSvg(c[1])}</span>`;
   const slot = () => `<div class="card slot"></div>`;
 
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  // /table = a logged-in player's view from their own seat (their cards visible); /watch = public spectator view.
+  const SEAT_MODE = location.pathname === "/table";
+  let ME = null;                       // our slot in seat mode
+  const bottom = () => ME || "A";
+  const top = () => (bottom() === "A" ? "B" : "A");
   let BB = 100;
   const fmt = (chips) => (Math.round((chips / BB) * 10) / 10).toString();
   const signed = (v) => (v > 0 ? "+" : "") + v;
@@ -69,9 +75,31 @@
   // ---------- socket ----------
   function connect() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(`${proto}://${location.host}/match/watch`);
-    ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.type === "watch") enqueue(m); };
-    ws.onclose = () => $("offline").classList.remove("hidden");
+    let session = null;
+    if (SEAT_MODE) {
+      session = sessionStorage.getItem("arena_session");
+      if (!session) { location.href = "/account"; return; }
+    }
+    const ws = new WebSocket(`${proto}://${location.host}${SEAT_MODE ? "/match/seat" : "/match/watch"}`);
+    ws.onopen = () => { if (SEAT_MODE) ws.send(JSON.stringify({ type: "hello", session })); };
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.type !== "watch") return;
+      if (m.you && ME !== m.you) {
+        ME = m.you;
+        $("badge").textContent = `入座：座位 ${ME}（只看不能操作）`;
+        $("helpTitle").textContent = "入座說明";
+        $("helpText").textContent = "你坐在下方，看得到自己的底牌；對手的牌要攤牌才會翻開。這個畫面只能看，出手由你的機器人負責。";
+      }
+      enqueue(m);
+    };
+    ws.onclose = (e) => {
+      if (SEAT_MODE && (e.code === 4003 || e.code === 4004)) {
+        sessionStorage.removeItem("arena_session");
+        $("offline").innerHTML = (e.code === 4003 ? "登入已過期" : "你沒有入座") + '<br><small><a href="/account" style="color:var(--gold)">回帳號頁重新登入</a></small>';
+      }
+      $("offline").classList.remove("hidden");
+    };
   }
 
   // ---------- rendering ----------
@@ -82,14 +110,14 @@
     $("handNo").textContent = m.config.hands ? `${m.hand_no}/${m.config.hands}` : m.hand_no;
     for (const s of ["A", "B"]) {
       const p = m.scoreboard[s];
-      $(`lbl${s}`).textContent = `${p.name}${p.connected ? "" : "（離線）"}`;
+      $(`lbl${s}`).textContent = `${p.name}${p.connected ? "" : "（離線）"}${s === ME ? "（你）" : ""}`;
       $(`br${s}`).textContent = fmt(p.bankroll) + "BB";
       const n = $(`net${s}`);
       n.textContent = `${signed(Math.round(p.net / BB * 10) / 10)}BB · ${signed(p.bb_per_100)} bb/100`;
       n.className = "sub " + (p.net > 0 ? "pos" : p.net < 0 ? "neg" : "");
     }
-    $("name0").textContent = m.scoreboard.A.name;
-    $("name1").textContent = m.scoreboard.B.name;
+    $("name0").textContent = m.scoreboard[bottom()].name;
+    $("name1").textContent = m.scoreboard[top()].name;
   }
 
   function renderBanner(m) {
@@ -98,7 +126,11 @@
       const A = m.scoreboard.A, B = m.scoreboard.B;
       const lead = A.net === B.net ? "平手" : `${A.net > B.net ? A.name : B.name} 獲勝`;
       $("bannerBig").textContent = "MATCH OVER";
-      $("bannerSub").innerHTML = `${lead}<br>${m.end_reason}<br>${A.name} ${signed(fmt(A.net))}BB ／ ${B.name} ${signed(fmt(B.net))}BB`;
+      $("bannerSub").innerHTML = `${esc(lead)}<br>${esc(m.end_reason)}<br>${esc(A.name)} ${signed(fmt(A.net))}BB ／ ${esc(B.name)} ${signed(fmt(B.net))}BB`;
+      b.classList.remove("hidden");
+    } else if (m.waiting_reason) {
+      $("bannerBig").textContent = "WAITING";
+      $("bannerSub").textContent = m.waiting_reason;
       b.classList.remove("hidden");
     } else if (!m.table) {
       $("bannerBig").textContent = "WAITING";
@@ -114,7 +146,7 @@
     if (!m.table) return;
     const t = m.table, h = t.state;
     // engine seat -> display position (A bottom = 0, B top = 1)
-    const pos = t.seats.map((s) => (s === "A" ? 0 : 1));
+    const pos = t.seats.map((s) => (s === bottom() ? 0 : 1));
     const seatAt = [pos.indexOf(0), pos.indexOf(1)];
 
     if (shownHand !== t.hand_no) { shownHand = t.hand_no; boardShown = 0; }
@@ -187,17 +219,17 @@
     const r = h.result, names = t.seats.map((s) => m.scoreboard[s].name);
     let big;
     if (r.winners.length === 2) big = "平分底池";
-    else big = `${names[r.winners[0]]} 贏 ${fmt(r.net[r.winners[0]])}BB`;
+    else big = `${esc(names[r.winners[0]])} 贏 ${fmt(r.net[r.winners[0]])}BB`;
     const sub = r.type === "showdown"
-      ? t.seats.map((s, i) => `${names[i]}：${r.hands[i]}`).join("　")
-      : `${names[1 - r.winners[0]]} 棄牌`;
+      ? t.seats.map((s, i) => `${esc(names[i])}：${r.hands[i]}`).join("　")
+      : `${esc(names[1 - r.winners[0]])} 棄牌`;
     el.innerHTML = `<div class="big">${big}</div><div class="sub">${sub}</div>`;
     el.className = "result win";
   }
 
   function renderLog(h, t, m) {
     const names = t.seats.map((s) => m.scoreboard[s].name);
-    const cls = t.seats.map((s) => (s === "A" ? "who-0" : "who-1"));
+    const cls = t.seats.map((s) => (s === bottom() ? "who-0" : "who-1"));
     const rows = h.log.map((e) => {
       if (e.action === "deal") {
         const cards = e.street === "flop" ? e.cards : e.cards.slice(-1);
@@ -206,7 +238,7 @@
       const ai = e.all_in ? "（全下）" : "";
       const txt = { post: `${e.label} ${fmt(e.amount)}`, fold: "棄牌", check: "過牌", call: `跟注 ${fmt(e.amount)}${ai}`,
         bet: `下注 ${fmt(e.amount)}${ai}`, raise: `加注到 ${fmt(e.amount)}${ai}` }[e.action];
-      return `<li><span class="st"></span><span class="${cls[e.seat]}">${names[e.seat]}</span> ${txt}</li>`;
+      return `<li><span class="st"></span><span class="${cls[e.seat]}">${esc(names[e.seat])}</span> ${txt}</li>`;
     });
     const el = $("log");
     el.innerHTML = rows.join("");
@@ -216,11 +248,11 @@
   function renderRecent(list) {
     $("recent").innerHTML = (list || []).slice().reverse().map((r) => {
       const res = r.result;
-      const iA = r.seats.indexOf("A");
+      const iA = r.seats.indexOf(bottom());
       const a = res.net[iA];
-      const cards = r.hole.map((hc, i) => hc ? `<span class="who">${r.names[i]} ${hc.map(miniCard).join("")}</span>` : "").filter(Boolean).join(" ");
+      const cards = r.hole.map((hc, i) => hc ? `<span class="who">${esc(r.names[i])} ${hc.map(miniCard).join("")}</span>` : "").filter(Boolean).join(" ");
       const how = res.type === "showdown" ? "攤牌" : "棄牌";
-      return `<li><span class="no">#${r.hand_no}</span><span class="${a > 0 ? "pos" : a < 0 ? "neg" : ""}">${r.names[iA]} ${signed(fmt(a))}BB</span>` +
+      return `<li><span class="no">#${r.hand_no}</span><span class="${a > 0 ? "pos" : a < 0 ? "neg" : ""}">${esc(r.names[iA])} ${signed(fmt(a))}BB</span>` +
         `<span class="tl">${how}</span>${cards}</li>`;
     }).join("");
   }

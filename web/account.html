@@ -36,7 +36,7 @@
     <label for="p">密碼</label><input id="p" type="password" autocomplete="current-password">
     <div class="row">
       <button class="b-gold" id="reg">註冊</button>
-      <button class="b-blue" id="login">登入檢查</button>
+      <button class="b-blue" id="login">登入並入座</button>
     </div>
     <div class="msg" id="msg"></div>
   </div>
@@ -85,6 +85,11 @@
     if (!r.ok) return show(r.error, false);
     const seat = r.seat ? `你已入座：座位 ${r.seat}` : "座位都滿了，這場比賽沒有位子";
     const shown = r.display_name && r.display_name !== r.username ? `（顯示為 ${r.display_name}）` : "";
+    if (r.seat) {
+      sessionStorage.setItem("arena_session", r.session);
+      location.href = "/table";
+      return;
+    }
     show(`登入成功：${r.username}${shown}。${seat}`, true);
   };
   async function download(file) {
