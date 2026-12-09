@@ -4,7 +4,7 @@
 # 設定（環境變數）：
 #   MATCH_BANKROLL_BB=1000   每位玩家的總籌碼額度（也可分開設 MATCH_BANKROLL_A_BB / MATCH_BANKROLL_B_BB）
 #   MATCH_HANDS=1000         最多打幾手（0 = 打到有人額度補不滿 100BB 為止）
-#   MATCH_HAND_TIME=30       每位玩家每手牌的總思考時間（秒）
+#   MATCH_ACTION_TIME=30     每次行動的思考時間（秒）
 #   MATCH_PACE=0             每個動作後暫停幾秒（想讓觀戰看清楚時設 0.5 之類）
 #   PORT=8100
 #   MATCH_TOKENS=secrets/match_tokens.json（沒有就自動產生）
@@ -41,7 +41,7 @@ PORT="${PORT:-8100}"
 echo ""
 echo "  比賽伺服器 → ws://localhost:${PORT}/match/ws"
 echo "  觀戰 → http://localhost:${PORT}/watch    狀態 → http://localhost:${PORT}/match/status"
-echo "  額度 ${MATCH_BANKROLL_A_BB:-${MATCH_BANKROLL_BB:-1000}}BB / ${MATCH_BANKROLL_B_BB:-${MATCH_BANKROLL_BB:-1000}}BB，手數上限 ${MATCH_HANDS:-1000}，每手 ${MATCH_HAND_TIME:-30} 秒"
+echo "  額度 ${MATCH_BANKROLL_A_BB:-${MATCH_BANKROLL_BB:-1000}}BB / ${MATCH_BANKROLL_B_BB:-${MATCH_BANKROLL_BB:-1000}}BB，手數上限 ${MATCH_HANDS:-1000}，每次行動 ${MATCH_ACTION_TIME:-30} 秒"
 echo "  牌譜：data/match_<id>_public.jsonl（給玩家）、data/match_<id>_full.jsonl（完整，除錯用）。按 Ctrl+C 停止"
 echo ""
 exec .venv/bin/python -m uvicorn server.match:app --host 127.0.0.1 --port "${PORT}" --ws-max-size 65536

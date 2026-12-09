@@ -149,18 +149,20 @@ def test_showdown_reveals_both_to_players(server):
         assert all(p["hole"] and len(p["hole"]) == 2 for p in st["players"])
 
 
-def test_hand_clock_is_shared_across_decisions(server):
-    url, _ = server(MATCH_HANDS=4, MATCH_HAND_TIME=1.5)
+def test_each_action_gets_its_own_clock(server):
+    url, _ = server(MATCH_HANDS=3, MATCH_ACTION_TIME=1.5)
     reqs, timeouts = [], []
 
     def slow():
         with connect(url + "/match/ws") as ws:
             ws.send(json.dumps({"type": "hello", "token": TOK["A"], "name": "slow"}))
+            n = 0
             for raw in ws:
                 m = json.loads(raw)
                 if m["type"] == "action_request":
-                    reqs.append((m["hand_no"], m["time_left"]))
-                    time.sleep(0.9)
+                    reqs.append(m["time_left"])
+                    n += 1
+                    time.sleep(2.0 if n == 3 else 0.9)   # the third decision is too slow
                     ws.send(json.dumps({"type": "action", "seq": m["seq"], **example_bot.decide_call(m["state"], m["your_seat"])}))
                 elif m["type"] == "timeout":
                     timeouts.append(m)
@@ -172,11 +174,10 @@ def test_hand_clock_is_shared_across_decisions(server):
     t.start()
     example_bot.play(url + "/match/ws", TOK["B"], "fast", example_bot.decide_call, False)
     t.join(timeout=60)
-    first = [tl for hn, tl in reqs if hn == 1]
-    assert first[0] == pytest.approx(1.5, abs=0.01)
-    assert len(first) >= 2 and first[1] < 0.7           # second decision only gets what is left
-    assert timeouts and res["a"]["players"]["A"]["timeouts"] >= 1
-    assert all(t["auto_action"] in ("check", "fold") for t in timeouts)
+    assert len(reqs) >= 4
+    assert all(tl == pytest.approx(1.5, abs=0.01) for tl in reqs)   # 0.9s spent earlier never carries over
+    assert len(timeouts) == 1 and res["a"]["players"]["A"]["timeouts"] == 1
+    assert timeouts[0]["auto_action"] in ("check", "fold")
 
 
 def test_bad_token_rejected(server):
@@ -202,7 +203,7 @@ def test_only_own_cards_visible(server):
 
 
 def test_illegal_then_timeout(server):
-    url, _ = server(MATCH_HANDS=2, MATCH_HAND_TIME=1)
+    url, _ = server(MATCH_HANDS=2, MATCH_ACTION_TIME=1)
     events = []
 
     def lazy():
@@ -227,7 +228,7 @@ def test_illegal_then_timeout(server):
 
 
 def test_disconnect_pauses_and_resumes(server):
-    url, d = server(MATCH_HANDS=30, MATCH_HAND_TIME=2)
+    url, d = server(MATCH_HANDS=30, MATCH_ACTION_TIME=2)
     result = {}
 
     def flaky():

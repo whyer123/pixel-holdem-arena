@@ -1,4 +1,4 @@
-# 機器人比賽連線協定（v2）
+# 機器人比賽連線協定（v3）
 
 單挑無限注德州撲克（HU NLHE），你的機器人透過 WebSocket 連到比賽伺服器。
 伺服器負責洗牌、發牌、判斷合法動作和比牌；你只會收到自己看得到的資訊（對手底牌只有攤牌時才會出現）。
@@ -24,8 +24,8 @@ python example_bot.py --url wss://xxxx.trycloudflare.com/match/ws --token 你的
 | 每手籌碼 | 每手都固定從額度拿 100BB 上桌（10000），打完結算回額度（自動補碼、退碼） |
 | 強制結束 | 任一方的額度補不滿 100BB 時，比賽立刻結束；或打滿設定的手數 |
 | 按鈕 | 每手輪換。按鈕位 = 小盲，翻前先行動、翻後最後行動 |
-| 時限 | **每位玩家每手牌共 30 秒**，這手所有決策的時間加總。`action_request` 的 `time_left` 是你這手還剩多少秒。用完後：能過牌就過牌，否則棄牌（這手之後的決策也一樣） |
-| 非法動作 | 回傳 `error`，可以在剩餘時間內重送（時間照扣） |
+| 時限 | **每次行動 30 秒**（以 `action_request` 的 `time_left` 為準）。超時：能過牌就過牌，否則棄牌 |
+| 非法動作 | 回傳 `error`，可以在這次行動的剩餘時間內重送 |
 | 斷線 | 比賽暫停、時鐘也暫停，用同一個 token 重連就會繼續；輪到你時會重送 `action_request` |
 | 攤牌 | 打到攤牌時雙方底牌都會亮出，**輸的一方也會亮**；有人棄牌就不亮 |
 | 勝負 | 比賽結束時的總籌碼盈虧（`bb_per_100` 越高越好） |
@@ -64,8 +64,8 @@ python example_bot.py --url wss://xxxx.trycloudflare.com/match/ws --token 你的
 |---|---|---|
 | `welcome` | hello 驗證成功 | `slot`（A 或 B）、`config`（規則）、`bankroll`（你目前的額度） |
 | `waiting` | 對手還沒連上 | `message` |
-| `hand_start` | 每手開始 | `hand_no`、`your_seat`、`opponent`、`hand_time`、`bankroll`（`you`/`opponent`，這手開始前的額度）、`state` |
-| `action_request` | **輪到你** | `seq`、`time_left`（這手剩餘秒數）、`your_seat`、`state` |
+| `hand_start` | 每手開始 | `hand_no`、`your_seat`、`opponent`、`action_time`、`bankroll`（`you`/`opponent`，這手開始前的額度）、`state` |
+| `action_request` | **輪到你** | `seq`、`time_left`（這次行動的剩餘秒數）、`your_seat`、`state` |
 | `state` | 任何人行動後 | `your_seat`、`state` |
 | `hand_end` | 每手結束 | `net`（這手你的盈虧）、`total_net`、`bankroll`（結算後的額度）、`state`（含結果） |
 | `error` | 你的行動不合法 | `message`、`time_left`（可以重送） |
@@ -123,7 +123,7 @@ python example_bot.py --url wss://xxxx.trycloudflare.com/match/ws --token 你的
 
 - 收到 `action_request` 就照 `state` 決策，不需要自己維護牌局狀態。
 - 先用 `--strategy random` 跑幾手確認連線沒問題，再接上自己的 AI。
-- 時間是整手牌共用的：翻前花太久，河牌就沒時間了。建議依 `time_left` 分配，並留幾秒緩衝（網路延遲 + tunnel 大約幾十到幾百毫秒）。
+- 每次行動都有完整的時間，但請留幾秒緩衝（網路延遲 + tunnel 大約幾十到幾百毫秒）。
 - 網路斷了就重連（範例客戶端會自動重連），比賽會等你。
 
 ## 觀戰與牌譜

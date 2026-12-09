@@ -8,8 +8,8 @@ Rules (wire format in docs/PROTOCOL.md):
 - Bankrolls are issued by the organizer (MATCH_BANKROLL_BB). Every hand each player
   sits with exactly 100bb out of their bankroll and settles the result afterwards
   (auto top-up / cash-out). If either bankroll can no longer cover 100bb, the match stops.
-- Each player has a time budget per hand (MATCH_HAND_TIME, default 30s) shared by all
-  of their decisions in that hand. When it runs out: check if possible, else fold.
+- Each decision has its own time limit (MATCH_ACTION_TIME, default 30s). When it runs
+  out: check if possible, else fold.
 - Button alternates every hand. At showdown both hands are shown, loser included.
 - A disconnect pauses the match (and the clock) until the player reconnects.
 - Two logs per match: match_<id>_public.jsonl (only what players could see) and
@@ -34,7 +34,7 @@ from .engine import Hand, IllegalAction
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
 WEB = ROOT / "web"
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 HELLO_TIMEOUT = 10.0
 MAX_NAME_LEN = 32
 MAX_WATCHERS = 50
@@ -44,7 +44,7 @@ RECENT_HANDS = 12
 @dataclass
 class MatchConfig:
     hands: int = 1000                 # 0 = no limit (play until a bankroll runs out)
-    hand_time: float = 30.0           # seconds per player per hand
+    action_time: float = 30.0         # seconds per decision
     bb: int = 100
     stack_bb: int = 100
     bankroll_bb: dict = field(default_factory=lambda: {"A": 1000, "B": 1000})
@@ -57,7 +57,7 @@ class MatchConfig:
         both = int(e.get("MATCH_BANKROLL_BB", 1000))
         return cls(
             hands=int(e.get("MATCH_HANDS", 1000)),
-            hand_time=float(e.get("MATCH_HAND_TIME", 30)),
+            action_time=float(e.get("MATCH_ACTION_TIME", 30)),
             stack_bb=int(e.get("MATCH_STACK_BB", 100)),
             bankroll_bb={"A": int(e.get("MATCH_BANKROLL_A_BB", both)), "B": int(e.get("MATCH_BANKROLL_B_BB", both))},
             pace=float(e.get("MATCH_PACE", 0)),
@@ -69,7 +69,7 @@ class MatchConfig:
         return self.stack_bb * self.bb
 
     def public(self) -> dict:
-        return {"hands": self.hands, "hand_time": self.hand_time, "bb": self.bb, "start_stack": self.stack,
+        return {"hands": self.hands, "action_time": self.action_time, "bb": self.bb, "start_stack": self.stack,
                 "bankroll_start": {k: v * self.bb for k, v in self.bankroll_bb.items()},
                 "protocol_version": PROTOCOL_VERSION}
 
@@ -88,7 +88,7 @@ class Player:
         self.bankroll = bankroll
         self.timeouts = 0
         self.illegal = 0
-        self.time_left = 0.0  # this hand
+        self.time_left = 0.0  # current decision
 
     @property
     def net(self) -> int:
@@ -240,8 +240,6 @@ class Match:
                 for p in seats:
                     await p.connected.wait()
                 self.hand_no = i + 1
-                for p in seats:            # each hand sits exactly 100bb out of the issued bankroll
-                    p.time_left = cfg.hand_time
                 h = Hand([cfg.stack, cfg.stack], button=0, sb=cfg.bb // 2, bb=cfg.bb,
                          names=(seats[0].name, seats[1].name))
                 await self.play_hand(h, seats)
@@ -272,7 +270,7 @@ class Match:
     async def play_hand(self, h: Hand, seats: tuple[Player, Player]) -> None:
         for seat, p in enumerate(seats):
             await p.send({"type": "hand_start", "hand_no": self.hand_no, "your_seat": seat,
-                          "opponent": seats[1 - seat].name, "hand_time": self.cfg.hand_time,
+                          "opponent": seats[1 - seat].name, "action_time": self.cfg.action_time,
                           "bankroll": self.bankrolls_for(p), "state": h.view(seat)})
         self.snapshot(h, seats)
         while not h.finished:
@@ -298,8 +296,9 @@ class Match:
             await asyncio.sleep(self.cfg.pace * 2)
 
     async def get_action(self, h: Hand, seat: int, seats: tuple[Player, Player]) -> tuple[str, int | None]:
-        """Ask the player in `seat` for a decision, charged to its per-hand clock."""
+        """Ask the player in `seat` for a decision. Each decision gets a fresh clock."""
         p = seats[seat]
+        p.time_left = self.cfg.action_time
         while True:  # loops again after a reconnect, with the clock paused meanwhile
             if p.time_left <= 0:
                 return await self._auto(h, seat, p, None)
