@@ -141,6 +141,10 @@ class Match:
         self.waiting_reason = ""
         tokens, usernames = tokens or {}, usernames or {}
         self.players = {s: Player(s, tokens.get(s), cfg.bankroll_bb[s] * cfg.bb, usernames.get(s)) for s in ("A", "B")}
+        if accounts is not None:           # open seats (no account, no token) wait for someone to log in
+            for p in self.players.values():
+                if p.username is None and p.token is None:
+                    p.name, p.bankroll, p.bankroll_start = "（空位）", 0, 0
         for p in self.account_seats():     # account seats show their real balance from the start
             try:
                 p.bankroll = p.bankroll_start = accounts.balance(p.username)

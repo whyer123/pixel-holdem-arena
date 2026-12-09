@@ -98,7 +98,7 @@
   function render(s) {
     BB = s.bb;
     const m = s.match, sb = m.scoreboard;
-    const seat = (k) => `${esc(m.seats[k] || "（token）")}：餘額 ${fmt(sb[k].bankroll)}BB，本場 <span class="${sb[k].net > 0 ? "pos" : sb[k].net < 0 ? "neg" : ""}">${sb[k].net > 0 ? "+" : ""}${fmt(sb[k].net)}BB</span>${sb[k].connected ? "" : "（未連線）"}`;
+    const seat = (k) => `${esc(m.seats[k] || "（空位或 token）")}：餘額 ${fmt(sb[k].bankroll)}BB，本場 <span class="${sb[k].net > 0 ? "pos" : sb[k].net < 0 ? "neg" : ""}">${sb[k].net > 0 ? "+" : ""}${fmt(sb[k].net)}BB</span>${sb[k].connected ? "" : "（未連線）"}`;
     const st = m.finished ? `已結束：${esc(m.end_reason)}` : m.waiting_reason ? esc(m.waiting_reason) : m.started ? `進行中，第 ${m.hand_no} 手` : "等待雙方連線";
     $("matchInfo").innerHTML = `<p>${esc(m.match_id)}　${st}</p><p>座位 A ${seat("A")}</p><p>座位 B ${seat("B")}</p>` +
       `<p style="color:var(--muted)">每手 ${m.config.start_stack / BB}BB 上桌，每次行動 ${m.config.action_time} 秒，最多 ${m.config.hands || "不限"} 手</p>`;
